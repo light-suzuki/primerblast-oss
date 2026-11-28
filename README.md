@@ -14,6 +14,10 @@ your reference genomes; input sequences stay on your machine.
 
 ![Local PCR GUI with task selection, BLAST and Primer3 tabs](docs/screenshots/start-en.jpg)
 
+## Distinguishing equal-length products at different loci
+
+Use `check` to inspect the database, subject, coordinates and length of each predicted product. With the same synthetic target on two contigs, one primer pair returned a 172 bp product on each. A single apparent gel size can therefore have two candidate loci. The prediction is conditional on the databases and search settings. Confirm amplification and band identity experimentally. [Worked examples and implementation](tests/test_specificity.py)
+
 ## Start here
 
 | What you want to do | GUI | CLI |
