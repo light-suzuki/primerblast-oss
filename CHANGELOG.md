@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+- The web GUI refuses requests that another site sends through the browser. It
+  checks `Host` (DNS rebinding), `Origin` and `Sec-Fetch-Site`, and accepts POST
+  only as `application/json`. Before this, a page open in the same browser could
+  start jobs, including database builds that write files. Scripts that POST to
+  `/api/run/<mode>` must send `Content-Type: application/json`.
+
 ## [0.3.0] - 2026-11-16
 
 Changes since the 2026-07-08 release (the `v0.1.0` tag already contained the

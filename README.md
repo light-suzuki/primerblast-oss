@@ -691,7 +691,9 @@ DB, auto-discovers BLAST databases under `~/.codex/blast_databases`,
 `~/blast_databases` and `./databases`, runs each job in a background thread, and
 offers one-click TSV/CSV/BED/JSON downloads. English / 日本語 toggle in the header.
 It binds to loopback (`127.0.0.1`) only; on WSL2 Windows browsers reach it via the
-default localhost forwarding. Integrated PCR workflows are also available from
+default localhost forwarding. Requests sent by other sites through the browser
+are refused, and scripts that POST to `/api/run/<mode>` must send
+`Content-Type: application/json`. Integrated PCR workflows are also available from
 the CLI; standalone BLAST and Primer3 are GUI tools.
 
 The purpose-first start page, beginner/advanced controls, inline input guidance,

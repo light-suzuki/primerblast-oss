@@ -515,7 +515,7 @@ python -m primerblast_oss.webapp             # http://127.0.0.1:8799 で配信�
 python -m primerblast_oss.webapp --port 9000 --no-browser
 ```
 
-design / in-silico PCR / tiling / assay / QTL markers / build DB のタブを提供し、`~/.codex/blast_databases`・`~/blast_databases`・`./databases` 配下のBLASTデータベースを自動検出し、各ジョブをバックグラウンドスレッドで実行し、TSV/CSV/BED/JSONのワンクリックダウンロードを提供します。ヘッダーで English / 日本語 を切り替え可能。ループバック(`127.0.0.1`)にのみバインドし、WSL2では既定のlocalhostフォワーディングでWindowsのブラウザから到達できます。PCRの統合処理はCLIからも利用できます。通常BLAST・Primer3単体はGUI専用です。
+design / in-silico PCR / tiling / assay / QTL markers / build DB のタブを提供し、`~/.codex/blast_databases`・`~/blast_databases`・`./databases` 配下のBLASTデータベースを自動検出し、各ジョブをバックグラウンドスレッドで実行し、TSV/CSV/BED/JSONのワンクリックダウンロードを提供します。ヘッダーで English / 日本語 を切り替え可能。ループバック(`127.0.0.1`)にのみバインドし、WSL2では既定のlocalhostフォワーディングでWindowsのブラウザから到達できます。ブラウザで開いた別サイトからの要求は拒否します。スクリプトから `/api/run/<mode>` にPOSTするときは `Content-Type: application/json` を付けてください。PCRの統合処理はCLIからも利用できます。通常BLAST・Primer3単体はGUI専用です。
 
 目的から選べる開始画面、初心者／詳細モード、入力欄ごとの案内、狭い画面への対応を
 日本語・英語で利用できます。小さなFASTA／テキストを配列欄に読み込むか、サーバー側の
