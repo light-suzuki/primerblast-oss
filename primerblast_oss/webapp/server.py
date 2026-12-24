@@ -13,12 +13,22 @@ GET  /api/databases        -> discovered BLAST nucleotide databases
 GET  /api/references       -> local reference paths and gene-ID format metadata
 POST /api/run/<mode>       -> {job_id}          (mode = design|check|tile|sequence|assay|markers|makedb)
 GET  /api/job/<job_id>     -> {status, result?, error?}
+
+Request checks
+--------------
+The server has no login, and any page open in the same browser can send requests
+to it. Requests are therefore refused (403) when ``Host`` is a domain name other
+than this machine's (DNS rebinding) or when ``Origin`` / ``Sec-Fetch-Site`` shows
+that another site sent them. POST bodies must be ``application/json`` (415), which
+a cross-site page cannot send without a preflight.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import shutil
+import socket
 import subprocess
 import threading
 import traceback
@@ -28,7 +38,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urlparse, urlsplit
 
 from .. import __version__
 from .. import progress
@@ -167,6 +177,59 @@ def discover_databases() -> List[Dict]:
 
 
 # --------------------------------------------------------------------------- #
+# request checks
+# --------------------------------------------------------------------------- #
+_HOST_REFUSAL = "Host is not this machine; open the GUI as http://127.0.0.1:<port>/"
+
+
+def _split_authority(authority: str, scheme: str = "http"):
+    """Return ``(hostname, port)`` of a Host header value, or None if malformed."""
+    try:
+        parts = urlsplit("//" + authority.strip())
+        if (not parts.hostname or parts.username is not None or parts.path
+                or parts.query or parts.fragment):
+            return None
+        port = parts.port or (443 if scheme == "https" else 80)
+        return parts.hostname.lower().rstrip("."), port
+    except ValueError:
+        return None
+
+
+def _machine_names() -> frozenset:
+    name = socket.gethostname().lower().rstrip(".")
+    return frozenset(n for n in ("localhost", name, name and name + ".local") if n)
+
+
+def _is_local_host(hostname: str, bind_host: str, names: frozenset) -> bool:
+    """A rebinding attack needs a domain name the attacker controls, so an IP
+    literal, this machine's own name and the ``--host`` value are accepted."""
+    if hostname in names or hostname == bind_host.lower():
+        return True
+    try:
+        ipaddress.ip_address(hostname)
+        return True
+    except ValueError:
+        return False
+
+
+def request_refusal(headers, bind_host: str, names: frozenset) -> Optional[str]:
+    """Reason to refuse a request, or None when it comes from this GUI or from a
+    non-browser client (which sends neither Origin nor Sec-Fetch-Site)."""
+    hosts = headers.get_all("Host") or []
+    host = _split_authority(hosts[0]) if len(hosts) == 1 else None
+    if host is None or not _is_local_host(host[0], bind_host, names):
+        return _HOST_REFUSAL
+    for origin in headers.get_all("Origin") or []:
+        scheme, _, authority = origin.strip().partition("://")
+        sender = _split_authority(authority, scheme) if scheme in ("http", "https") else None
+        if sender is None or sender != _split_authority(hosts[0], scheme):
+            return "requests from another site are not accepted"
+    if headers.get("Sec-Fetch-Site", "none").strip().lower() not in ("same-origin", "none"):
+        return "requests from another site are not accepted"
+    return None
+
+
+# --------------------------------------------------------------------------- #
 # HTTP handler
 # --------------------------------------------------------------------------- #
 _CONTENT_TYPES = {
@@ -207,6 +270,23 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _refuse(self, code: int, reason: str) -> None:
+        # Read a small body first: closing with unread data can reset the
+        # connection before the client sees the reason.
+        length = int(self.headers.get("Content-Length", 0) or 0)
+        if 0 < length <= 65536:
+            self.rfile.read(length)
+        self._send_json({"error": reason}, code)
+
+    def _allowed(self, *, api: bool) -> bool:
+        reason = request_refusal(self.headers, self.server.bind_host,
+                                 self.server.machine_names)
+        # Following a link from another site to the page itself is harmless.
+        if reason is None or (not api and reason != _HOST_REFUSAL):
+            return True
+        self._refuse(403, reason)
+        return False
+
     def _read_body(self) -> Dict:
         length = int(self.headers.get("Content-Length", 0) or 0)
         if not length:
@@ -220,6 +300,8 @@ class Handler(BaseHTTPRequestHandler):
     # -- routes ------------------------------------------------------------
     def do_GET(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
+        if not self._allowed(api=path.startswith("/api/")):
+            return
         try:
             if path == "/api/health":
                 self._send_json(health())
@@ -245,6 +327,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
+        if not self._allowed(api=True):
+            return
+        if self.headers.get_content_type() != "application/json":
+            self._refuse(415, "Content-Type must be application/json")
+            return
         try:
             if path.startswith("/api/run/"):
                 mode = unquote(path[len("/api/run/"):])
@@ -262,6 +349,12 @@ class Handler(BaseHTTPRequestHandler):
             super().log_message(fmt, *args)
 
 
+class Server(ThreadingHTTPServer):
+    def __init__(self, address, handler) -> None:
+        self.bind_host = address[0]
+        self.machine_names = _machine_names()
+        super().__init__(address, handler)
+
+
 def serve(host: str = "127.0.0.1", port: int = 8799) -> ThreadingHTTPServer:
-    httpd = ThreadingHTTPServer((host, port), Handler)
-    return httpd
+    return Server((host, port), Handler)
