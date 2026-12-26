@@ -1,263 +1,202 @@
-"""Analyze a wet-lab validation panel against in-silico predictions.
-
-Computes the panel metrics described in validation_panel/README.md:
-off-target sensitivity / false-positive rate, amplification failure rate,
-and calibration of rank / risk against observed outcomes, stratified by
-locus category and primer-site variant class.
-
-Usage:
-    python benchmarks/validation_analysis.py --manifest panel.json \
-        [--csv summary.csv]
-
-The manifest schema is versioned (see validation_panel/manifest.example.json).
-Pure standard library; no plotting dependency.
-"""
+"""Descriptive validation-panel analysis. See validation_panel/README.md."""
 from __future__ import annotations
 
 import argparse
 import csv
-import hashlib
 import json
+import math
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional
 
-ASSESSED_STATUSES = (
-    "confirmed",
-    "weak_amplification",
-    "failed_amplification",
-    "extra_bands",
-    "unexpected_sizes",
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from benchmarks.validation_bands import METHOD, compare, digest_patterns
+from benchmarks.validation_manifest import (
+    ASSESSED_STATUSES, RANK_ORDER, RISK_ORDER, freeze, load_manifest,
+    validate, verify_immutability,
 )
-PENDING_STATUSES = ("pending",)
-EXCLUDED_STATUSES = ("excluded",)
-
-REPETITIVE_CATEGORIES = {
-    "recent_paralog",
-    "tandem_duplication",
-    "repeat",
-    "organellar",
-    "high_copy",
-}
-RANK_ORDER = ["A", "B", "C", "D", "I"]
-RISK_ORDER = ["low", "medium", "high"]
 
 
-def load_manifest(path: str) -> Dict:
-    """Load and schema-check a validation panel manifest."""
-    with open(path, encoding="utf-8") as fh:
-        manifest = json.load(fh)
-    if not isinstance(manifest, dict) or "assays" not in manifest:
-        raise ValueError("%s: not a validation panel manifest (missing 'assays')" % path)
-    schema = str(manifest.get("schema_version", "unknown"))
-    if not schema.startswith("1."):
-        raise ValueError(
-            "%s: unsupported schema_version %s (this tool reads schema 1.x)"
-            % (path, schema))
-    return manifest
-
-
-def verify_immutability(manifest: Dict) -> List[str]:
-    """Return integrity issues: primer hash mismatches or changed inputs."""
-    issues: List[str] = []
-    for assay in manifest.get("assays", []):
-        assay_id = assay.get("assay_id", "?")
-        primers = assay.get("primers", {})
-        expected = primers.get("sequence_sha256")
-        if not expected:
-            continue
-        joined = "%s|%s" % (primers.get("forward", ""), primers.get("reverse", ""))
-        actual = hashlib.sha256(joined.encode()).hexdigest()
-        if actual != expected:
-            issues.append(
-                "%s: primer sequence_sha256 mismatch (inputs were modified)" % assay_id)
-    return issues
-
-
-def _record(assay: Dict) -> Dict:
-    observed = assay.get("observed", {}) or {}
-    prediction = assay.get("prediction", {}) or {}
-    expected_bands = prediction.get("expected_band_sizes", []) or []
-    expected_off = prediction.get("expected_off_target_sizes", []) or []
-    expected_band_count = len(expected_bands) or (1 if expected_bands else 0)
+def _record(assay):
+    observed = assay.get("observed") or {}
+    p = assay["prediction"]
+    intended = p["expected_band_sizes"]
+    background = p["expected_off_target_sizes"]
     status = observed.get("status", "pending")
-    band_count = observed.get("band_count")
-    observed_extra = (
-        status in ("extra_bands", "unexpected_sizes")
-        or (band_count is not None and band_count > max(1, expected_band_count))
-    )
-    return {
-        "assay_id": assay.get("assay_id"),
-        "category": assay.get("category", "unknown"),
-        "status": status,
-        "rank": prediction.get("rank"),
-        "risk_score": prediction.get("risk_score"),
-        "risk_level": prediction.get("risk_level"),
-        "expected_band_count": expected_band_count,
-        "expected_off_target_count": len(expected_off),
-        "observed_band_count": band_count,
-        "observed_band_sizes": observed.get("band_sizes", []) or [],
-        "observed_extra": observed_extra,
-        "search_completeness": prediction.get("search_completeness"),
-        "caps_expected": bool(prediction.get("caps")),
-        "caps_concordant": observed.get("caps_concordant"),
-        "exclusion_reason": observed.get("exclusion_reason"),
+    record = {
+        "assay_id": assay["assay_id"], "category": assay.get("category", "unknown"),
+        "variant_class": assay.get("variant_class", "unknown"),
+        "status": status, "rank": p.get("rank"), "risk_level": p.get("risk_level"),
+        "risk_score": p.get("risk_score"), "specific": p.get("specific"),
+        "search_completeness": p.get("search_completeness"),
+        "expected_bands": intended, "expected_off_targets": background,
+        "predicted_product_count": len(intended) + len(background),
+        "observed_bands": observed.get("band_sizes"),
         "replicate_agreement": observed.get("replicate_agreement"),
+        "exclusion_reason": observed.get("exclusion_reason"),
+        "prediction_sha256": assay.get("prediction_sha256"),
+        "bands": None, "digest": None,
     }
+    if status in ASSESSED_STATUSES:
+        minimum = assay["protocol"]["min_visible_bp"]
+        record["bands"] = compare(intended, background, observed["band_sizes"], minimum)
+        if "caps" in p:
+            record["digest"] = digest_patterns(
+                p["caps"], observed.get("digest_bands", {}), minimum)
+    return record
 
 
-def reconcile(manifest: Dict) -> List[Dict]:
-    """Flatten the manifest into per-assay analysis records."""
-    return [_record(assay) for assay in manifest.get("assays", [])]
+def reconcile(manifest):
+    validate(manifest)
+    if manifest["schema_version"] == "1.0" and any(
+        (a.get("observed") or {}).get("status") in ASSESSED_STATUSES
+        for a in manifest["assays"]
+    ):
+        raise ValueError("legacy 1.0 observations lack prospective prediction locks")
+    return [_record(assay) for assay in manifest["assays"]]
 
 
-def _success_rate(subset: List[Dict]) -> Optional[float]:
-    n = len(subset)
-    if n == 0:
-        return None
-    confirmed = sum(1 for record in subset if record["status"] == "confirmed")
-    return confirmed / n
+def _rate(k, n):
+    """Wilson 95% interval, conditional on independent Bernoulli trials."""
+    if not n:
+        return {"k": 0, "n": 0, "rate": None, "ci95": None}
+    p, z = k / n, 1.959963984540054
+    center = (k + z*z / 2) / (n + z*z)
+    margin = z * math.sqrt(k * (1-p) + z*z / 4) / (n + z*z)
+    return {"k": k, "n": n, "rate": p,
+            "ci95": [0 if not k else center - margin, 1 if k == n else center + margin]}
 
 
-def compute_metrics(records: List[Dict]) -> Dict:
-    """Panel metrics with denominators; None means "no data for this cell"."""
+def _proportion(values):
+    known = [v for v in values if v is not None]
+    return _rate(sum(known), len(known))
+
+
+def compute_metrics(records):
     assessed = [r for r in records if r["status"] in ASSESSED_STATUSES]
-    excluded = [r for r in records if r["status"] in EXCLUDED_STATUSES]
-    pending = [r for r in records if r["status"] in PENDING_STATUSES]
-
-    with_extra = [r for r in assessed if r["observed_extra"]]
-    predicted_off = [r for r in assessed if r["expected_off_target_count"] > 0]
-    sensitivity = (
-        sum(1 for r in with_extra if r["expected_off_target_count"] > 0)
-        / len(with_extra) if with_extra else None
-    )
-    fpr = (
-        sum(1 for r in predicted_off if not r["observed_extra"])
-        / len(predicted_off) if predicted_off else None
-    )
-
-    intended = [r for r in assessed if r["expected_band_count"] >= 1]
-    failed = [r for r in intended if r["status"] == "failed_amplification"]
-
-    calibration_rank = {
-        rank: {"n": n, "success_rate": _success_rate(
-            [r for r in intended if r["rank"] == rank])}
-        for rank in RANK_ORDER
-        if (n := sum(1 for r in intended if r["rank"] == rank)) > 0
+    exclusions = [{"assay_id": r["assay_id"], "reason": r["exclusion_reason"]}
+                  for r in records if r["status"] == "excluded"]
+    intended = [r for r in assessed if r["expected_bands"]]
+    bands = [r["bands"] for r in assessed]
+    attributable = [b for b in bands if not b["ambiguous_match"]]
+    matched = sum(b["matched_off"] for b in attributable)
+    predicted = sum(b["resolvable_off"] for b in attributable)
+    extras = sum(b["extra"] for b in attributable)
+    lanes = [lane for r in assessed if r["digest"]
+             for lane in r["digest"]["lanes"].values()]
+    rates = {
+        "amplification_failure": _proportion(
+            r["status"] == "failed_amplification" for r in intended),
+        "single_band_given_specific": _proportion(
+            len(r["observed_bands"]) == 1 for r in intended if r["specific"] is True),
+        "ambiguous_band_assignment": _proportion(b["ambiguous_match"] for b in bands),
+        "intended_pattern_recovery": _proportion(b["intended_recovered"] for b in attributable),
+        "observed_extra_band": _proportion(b["extra"] > 0 for b in attributable),
+        "predicted_off_band_recall": _rate(matched, predicted),
+        "predicted_off_band_unobserved": _rate(predicted - matched, predicted),
+        "observed_extra_band_explained": _rate(matched, extras),
+        "observed_extra_band_unmatched": _rate(extras - matched, extras),
+        "clean_pattern": _proportion(b["clean"] for b in attributable),
+        "gel_scoreable_pattern": _proportion(b["scoreable"] for b in bands),
+        "digest_pattern_concordance": _proportion(l["concordant"] for l in lanes),
+        "digest_scoreable_pattern": _proportion(l["scoreable"] for l in lanes),
     }
-    calibration_risk = {
-        level: {"n": n, "success_rate": _success_rate(
-            [r for r in intended if r["risk_level"] == level])}
-        for level in RISK_ORDER
-        if (n := sum(1 for r in intended if r["risk_level"] == level)) > 0
-    }
-
-    repetitive = [r for r in assessed if r["category"] in REPETITIVE_CATEGORIES]
-    non_repetitive = [r for r in assessed if r["category"] not in REPETITIVE_CATEGORIES]
-
-    caps = [r for r in assessed if r["caps_expected"]
-            and r["caps_concordant"] is not None]
-    caps_concordance = (
-        sum(1 for r in caps if r["caps_concordant"]) / len(caps) if caps else None
-    )
-
+    for field, labels in (
+        ("rank", RANK_ORDER), ("risk_level", RISK_ORDER),
+        ("category", sorted({r["category"] for r in intended})),
+        ("variant_class", sorted({r["variant_class"] for r in intended})),
+    ):
+        for label in labels:
+            rates["confirmed / %s %s" % (field, label)] = _proportion(
+                r["status"] == "confirmed" for r in intended if r[field] == label)
     return {
-        "n_assays": len(records),
-        "n_assessed": len(assessed),
-        "n_pending": len(pending),
-        "n_excluded": len(excluded),
-        "exclusions": [{
-            "assay_id": r["assay_id"],
-            "reason": r["exclusion_reason"] or "not stated",
-        } for r in records if r["status"] in EXCLUDED_STATUSES],
-        "integrity_issues": [],
-        "offtarget_sensitivity": sensitivity,
-        "offtarget_false_positive_rate": fpr,
-        "amplification_failure_rate": (
-            len(failed) / len(intended) if intended else None),
-        "amplification_success_rate": _success_rate(intended),
-        "calibration_by_rank": calibration_rank,
-        "calibration_by_risk": calibration_risk,
-        "success_repetitive": _success_rate(repetitive),
-        "success_non_repetitive": _success_rate(non_repetitive),
-        "caps_concordance": caps_concordance,
-        "n_caps_assessed": len(caps),
+        "n_assays": len(records), "n_assessed": len(assessed),
+        "n_pending": sum(r["status"] == "pending" for r in records),
+        "n_excluded": len(exclusions), "exclusions": exclusions, "rates": rates,
+        "discrepancies": [
+            {"assay_id": r["assay_id"], "status": r["status"],
+             "observed": r["observed_bands"], "events": r["bands"]["events"],
+             "digest": r["digest"]}
+            for r in assessed if r["status"] != "confirmed"
+            or r["bands"]["concordant"] is False
+            or (r["digest"] and any(l["concordant"] is False
+                                   for l in r["digest"]["lanes"].values()))
+        ],
     }
 
 
-def format_summary(metrics: Dict, integrity_issues: List[str]) -> str:
-    pct = lambda value: "n/a" if value is None else "%.0f%%" % (100.0 * value)
+def format_summary(metrics):
     lines = [
-        "Validation panel summary",
-        "  assays: %d total, %d assessed, %d pending, %d excluded"
+        "# Validation panel summary",
+        "",
+        "assays: %d total, %d assessed, %d pending, %d excluded"
         % (metrics["n_assays"], metrics["n_assessed"],
            metrics["n_pending"], metrics["n_excluded"]),
-        "Off-target detection (experimentally observed extra bands)",
-        "  sensitivity = %s" % pct(metrics["offtarget_sensitivity"]),
-        "  false-positive rate of predicted off-targets = %s"
-        % pct(metrics["offtarget_false_positive_rate"]),
-        "Intended amplification",
-        "  success rate = %s" % pct(metrics["amplification_success_rate"]),
-        "  failure rate = %s" % pct(metrics["amplification_failure_rate"]),
-        "  success by locus class: repetitive %s / non-repetitive %s"
-        % (pct(metrics["success_repetitive"]),
-           pct(metrics["success_non_repetitive"])),
-        "Calibration",
+        "",
+        "Method `%s`. See [definitions and limitations](README.md)." % METHOD,
+        "Rates are descriptive. Wilson intervals assume independent trials,",
+        "which can fail for bands or lanes from the same assay.",
+        "",
     ]
-    for rank in RANK_ORDER:
-        if rank in metrics["calibration_by_rank"]:
-            cell = metrics["calibration_by_rank"][rank]
-            lines.append("  rank %s: n=%d success=%s"
-                         % (rank, cell["n"], pct(cell["success_rate"])))
-    for level in RISK_ORDER:
-        if level in metrics["calibration_by_risk"]:
-            cell = metrics["calibration_by_risk"][level]
-            lines.append("  risk %s: n=%d success=%s"
-                         % (level, cell["n"], pct(cell["success_rate"])))
-    if metrics["n_caps_assessed"]:
-        lines.append("CAPS predicted-vs-observed concordance: %s (n=%d)"
-                     % (pct(metrics["caps_concordance"]),
-                        metrics["n_caps_assessed"]))
-    for issue in integrity_issues:
-        lines.append("INTEGRITY: %s" % issue)
+    if not metrics["n_assessed"]:
+        lines.extend(["**No assessed assays. No empirical calibration.**", ""])
+    lines.extend(["| Outcome | k/n | Rate | 95% CI |", "|---|---:|---:|---:|"])
+    for name, cell in metrics["rates"].items():
+        rate = "%.1f%%" % (100 * cell["rate"]) if cell["n"] else "n/a"
+        ci = "–".join("%.1f%%" % (100*v) for v in cell["ci95"]) if cell["n"] else "n/a"
+        lines.append("| %s | %d/%d | %s | %s |" %
+                     (name, cell["k"], cell["n"], rate, ci))
+    lines.append("")
     for exclusion in metrics["exclusions"]:
-        lines.append("EXCLUDED: %s (%s)"
-                     % (exclusion["assay_id"], exclusion["reason"]))
-    return "\n".join(lines)
+        lines.append("- EXCLUDED: %(assay_id)s (%(reason)s)" % exclusion)
+    for item in metrics["discrepancies"]:
+        lines.append("- Discrepancy: `%s`" % json.dumps(item, ensure_ascii=False))
+    return "\n".join(lines).rstrip() + "\n"
 
 
-def write_csv(records: List[Dict], path: str) -> None:
-    columns = [
-        "assay_id", "category", "status", "rank", "risk_level", "risk_score",
-        "expected_bands", "expected_off_targets", "observed_bands",
-        "observed_extra", "caps_concordant", "replicate_agreement",
-        "search_completeness", "exclusion_reason",
-    ]
+def write_csv(records, path):
     with open(path, "w", newline="", encoding="utf-8") as fh:
-        writer = csv.DictWriter(fh, fieldnames=columns, extrasaction="ignore")
+        if not records:
+            return
+        writer = csv.DictWriter(fh, fieldnames=list(records[0]))
         writer.writeheader()
         for record in records:
-            writer.writerow(record)
+            writer.writerow({k: json.dumps(v, ensure_ascii=False)
+                             if isinstance(v, (dict, list)) else v for k, v in record.items()})
 
 
-def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="Analyze a wet-lab validation panel against predictions.")
-    parser.add_argument("--manifest", required=True,
-                        help="validation panel manifest JSON (schema 1.x)")
-    parser.add_argument("--csv", help="optional per-assay CSV output path")
-    arguments = parser.parse_args(argv)
-
-    manifest = load_manifest(arguments.manifest)
-    integrity_issues = verify_immutability(manifest)
-    records = reconcile(manifest)
-    metrics = compute_metrics(records)
-    metrics["integrity_issues"] = integrity_issues
-    print(format_summary(metrics, integrity_issues))
-    if arguments.csv:
-        write_csv(records, arguments.csv)
-        print("wrote %s" % arguments.csv)
-    return 0
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest", required=True)
+    parser.add_argument("--freeze", help="write a new pending schema 1.1 snapshot")
+    parser.add_argument("--csv", help="per-assay CSV")
+    parser.add_argument("--markdown", help="generated Markdown summary")
+    args = parser.parse_args(argv)
+    try:
+        paths = [Path(p).resolve() for p in (args.manifest, args.csv, args.markdown) if p]
+        if len(set(paths)) != len(paths):
+            raise ValueError("input and output paths must differ")
+        manifest = load_manifest(args.manifest)
+        if args.freeze:
+            if args.csv or args.markdown:
+                raise ValueError("freeze and analysis are separate operations")
+            snapshot = freeze(manifest)
+            with open(args.freeze, "x", encoding="utf-8") as fh:
+                json.dump(snapshot, fh, indent=2, ensure_ascii=False, allow_nan=False)
+                fh.write("\n")
+            return 0
+        records = reconcile(manifest)
+        report = format_summary(compute_metrics(records))
+        if args.csv:
+            write_csv(records, args.csv)
+        if args.markdown:
+            Path(args.markdown).write_text(report, encoding="utf-8")
+        print(report, end="")
+        return 0
+    except (ValueError, KeyError, TypeError, AttributeError, OSError) as error:
+        print("Panel error: %s" % error, file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
