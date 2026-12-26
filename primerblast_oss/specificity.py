@@ -552,10 +552,10 @@ def _priming_sites_from_output(
             continue
         raw_hits += 1
         fields = line.split("\t")
-        if len(fields) < 16:
+        if len(fields) != 16:
             malformed_rows += 1
             if malformed_reason is None:
-                malformed_reason = "row has %d of 16 expected fields: %s" % (
+                malformed_reason = "row has %d fields, expected 16: %s" % (
                     len(fields), _row_snippet(line))
             continue
         try:

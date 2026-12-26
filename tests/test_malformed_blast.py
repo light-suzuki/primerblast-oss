@@ -8,6 +8,7 @@ definitive ``specific=True`` can never be produced.
 """
 import os
 import sys
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -18,6 +19,7 @@ from primerblast_oss.specificity import (  # noqa: E402
     _search_metadata,
     _specificity_verdict,
     priming_sites_with_stats,
+    screen_primers_with_stats,
 )
 
 
@@ -57,6 +59,28 @@ def test_short_row_is_not_silently_skipped():
     assert "15" in stats.malformed_row_reason
     assert stats.completeness != SEARCH_COMPLETE
     assert stats.completeness == SEARCH_POSSIBLY_TRUNCATED
+
+
+def test_batched_field_count_errors_stay_with_their_query():
+    row = _valid_line()
+    sequence = row.split("\t")[13]
+    ids = {"q1": "first", "q2": "second", "q3": "third"}
+    output = _blast_output([
+        row.replace("primer", "q2"),
+        row.replace("primer", "q1") + "\textra",
+        "q3\tchr1",
+    ])
+    with patch("primerblast_oss.specificity._run_blast_batch", return_value=(output, ids)):
+        _, stats = screen_primers_with_stats(
+            dict.fromkeys(ids.values(), sequence), "db", SpecParams(), "blastn")
+
+    assert stats["second"].malformed_rows == 0
+    assert stats["second"].completeness == SEARCH_COMPLETE
+    for name, count in (("first", 17), ("third", 2)):
+        assert stats[name].raw_blast_hits == 1
+        assert stats[name].malformed_rows == 1
+        assert "row has %d fields" % count in stats[name].malformed_row_reason
+        assert stats[name].completeness == SEARCH_POSSIBLY_TRUNCATED
 
 
 def test_non_numeric_coordinate_is_counted_as_malformed():
