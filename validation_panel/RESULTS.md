@@ -8,6 +8,14 @@ which can fail for bands or lanes from the same assay.
 
 **No assessed assays. No empirical calibration.**
 
+Visible extra bands in undigested assays only (presence, regardless of size match).
+0 of 0 assessed assays eligible. Product identity remains unverified.
+
+| Observed | Predicted extra | Predicted no extra |
+|---|---:|---:|
+| Extra | 0 | 0 |
+| No extra | 0 | 0 |
+
 | Outcome | k/n | Rate | 95% CI |
 |---|---:|---:|---:|
 | amplification_failure | 0/0 | n/a | n/a |
@@ -19,6 +27,8 @@ which can fail for bands or lanes from the same assay.
 | predicted_off_band_unobserved | 0/0 | n/a | n/a |
 | observed_extra_band_explained | 0/0 | n/a | n/a |
 | observed_extra_band_unmatched | 0/0 | n/a | n/a |
+| assay_visible_extra_sensitivity | 0/0 | n/a | n/a |
+| assay_visible_extra_false_positive_rate | 0/0 | n/a | n/a |
 | clean_pattern | 0/0 | n/a | n/a |
 | gel_scoreable_pattern | 0/0 | n/a | n/a |
 | digest_pattern_concordance | 0/0 | n/a | n/a |
