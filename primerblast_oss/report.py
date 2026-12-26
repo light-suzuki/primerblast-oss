@@ -6,6 +6,7 @@ from dataclasses import asdict, is_dataclass
 from typing import Dict, List
 
 from .pipeline import PipelineResult
+from .variants import reference_labels
 
 
 def _amp_dict(amplicon) -> dict:
@@ -346,8 +347,7 @@ def assay_to_text(result: Dict) -> str:
             target["name"], target["chrom"], target["start"], target["end"],
             target["strand"], target["source"]),
         "template %s bp  |  references: %s" % (
-            result["template_len"], ", ".join(
-                database.split("/")[-1] for database in result["databases"])),
+            result["template_len"], ", ".join(reference_labels(result["databases"]))),
         "primer pairs: %s" % result["n_pairs"],
         "=" * 72,
     ]
@@ -371,7 +371,7 @@ def assay_to_text(result: Dict) -> str:
                 pair["n_ff"], pair["n_rr"]),
         ])
         conservation = pair.get("conservation", {})
-        output.append("    conserved in %s/%s refs: %s" % (
+        output.append("    size-compatible product in %s/%s refs (locus unverified by size): %s" % (
             conservation.get("n_conserved"), conservation.get("n_refs"),
             ", ".join(pair.get("conserved_refs", []))))
         if pair.get("variant_in_primer"):
@@ -473,13 +473,13 @@ def assay_to_text(result: Dict) -> str:
                         screen.get("max_unexpected_products"),
                         structures.get("status", "not_evaluated"),
                         structures.get("n_concerning")))
-        for database in pair.get("per_db_products", []):
-            output.append("    [%s] %s" % (
-                database["db"].split("/")[-1],
-                _thermo_line(database)))
+        products = pair.get("per_db_products", [])
+        labels = reference_labels([item["db"] for item in products])
+        for label, database in zip(labels, products):
+            output.append("    [%s] %s" % (label, _thermo_line(database)))
             if database.get("search_completeness") != "complete":
                 output.append("    warning [%s]: search %s; %s" % (
-                    database["db"].split("/")[-1],
+                    label,
                     database.get("search_completeness"),
                     database.get("completeness_recommendation")
                     or "increase the BLAST hit cap"))
