@@ -111,8 +111,32 @@ event flags ambiguous assignment.
   events. Explained and unmatched fractions divide matches and unmatched
   observations by observed extras. A predicted 800 bp event and an unrelated
   observed 250 bp extra give one miss and one unmatched extra. There is no
-  conventional false-positive rate without defined true negatives. Visibility
+  event-level false-positive rate without defined true negatives. Visibility
   and size agreement cannot establish sequence identity or product absence.
+- **Assay-level detection of visible extra bands.** Each eligible undigested
+  assay contributes once. A positive prediction requires at least one visible
+  background-only event. A positive observation requires at least one extra
+  band, including unmatched bands. The assay-level sensitivity is TP/(TP+FN)
+  among observed extra patterns. The false-positive rate is FP/(FP+TN)
+  among observed patterns with no extra. For example, an 800 bp prediction
+  and a 250 bp extra count as a positive pair for presence alone, while the
+  event comparison above still records a miss and an unmatched observation.
+  These outcomes cannot identify the amplified sequence or measure
+  biological off-target specificity.
+  - Require a complete search, a non-null specificity call, rank other than
+    I, and an assessment with status `confirmed`, `extra_bands` or
+    `unexpected_sizes`. Exclude weak amplification conservatively because
+    faint products can be missed. Pending, excluded and failed assays
+    also stay outside both denominators.
+  - Require at least one intended event, all intended products above or at
+    the visibility limit, all intended events recovered, unambiguous
+    assignment and no mixed intended/background event. A hidden background
+    product alone cannot predict a visible extra. The existing scoreability
+    flag would discard unmatched observations, so it is not used here.
+  - CSV fields `visible_extra_call` (TP/FN/FP/TN) and
+    `visible_extra_omission` (first unmet condition) document membership.
+    Both rates are conditional on this selected cohort and may differ from
+    rates in broader panels.
 - **Gel scoreability.** Among assessed assays with a visible intended event,
   require all intended products visible and matched, no mixed event, no
   ambiguous assignment and no unmatched observation. Matched separate

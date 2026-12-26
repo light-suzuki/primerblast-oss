@@ -92,6 +92,64 @@ def test_multiplicity_visibility_and_ambiguous_assignment():
         compare([50], [], [49], 50)
 
 
+def test_extra_presence_is_one_call_per_assay_independent_of_size_match():
+    panel = draft(5)
+    for assay, sizes in zip(panel["assays"], ([800, 900], [800], [], [800], [30])):
+        assay["prediction"].update(expected_off_target_sizes=sizes, specific=not sizes)
+    snapshot = freeze(panel)
+    a, b, c, d, e = snapshot["assays"]
+    observe(a, [200, 250, 300], "extra_bands")
+    observe(b, [200, 800], "extra_bands")
+    observe(c, [200, 350], "unexpected_sizes")
+    observe(d, [200])
+    observe(e, [200])
+    records = reconcile(snapshot)
+    assert [r["visible_extra_call"] for r in records] == ["TP", "TP", "FN", "FP", "TN"]
+    assert all(r["visible_extra_omission"] is None for r in records)
+    metrics = compute_metrics(records)
+    assert metrics["visible_extra_counts"] == {"TP": 2, "FN": 1, "FP": 1, "TN": 1}
+    rates = metrics["rates"]
+    sensitivity = rates["assay_visible_extra_sensitivity"]
+    assert (sensitivity["k"], sensitivity["n"]) == (2, 3)
+    assert sensitivity["ci95"] == pytest.approx([0.20766, 0.93851], abs=1e-5)
+    fpr = rates["assay_visible_extra_false_positive_rate"]
+    assert (fpr["k"], fpr["n"]) == (1, 2)
+    assert fpr["ci95"] == pytest.approx([0.09453, 0.90547], abs=1e-5)
+    assert rates["predicted_off_band_recall"]["rate"] == 1/4
+    assert rates["observed_extra_band_unmatched"]["rate"] == 3/4
+
+
+@pytest.mark.parametrize("status,bands,changes,reason", [
+    ("pending", [], {}, "pending"),
+    ("excluded", [], {}, "excluded"),
+    ("failed_amplification", [], {}, "failed_amplification"),
+    ("weak_amplification", [200], {}, "weak_amplification"),
+    ("confirmed", [200], {"specific": None}, "indeterminate_prediction"),
+    ("confirmed", [200], {"rank": "I"}, "indeterminate_prediction"),
+    ("confirmed", [200], {"search_completeness": "unknown"}, "incomplete_or_unknown_search"),
+    ("confirmed", [200], {"expected_band_sizes": [200, 30]}, "hidden_intended"),
+    ("unexpected_sizes", [300], {}, "no_recovered_intended_pattern"),
+    ("unexpected_sizes", [200], {"expected_band_sizes": []}, "no_recovered_intended_pattern"),
+    ("confirmed", [200], {"expected_off_target_sizes": [205]}, "mixed_origin"),
+    ("extra_bands", [200, 205], {}, "ambiguous_assignment"),
+])
+def test_extra_presence_omissions_are_never_negatives(status, bands, changes, reason):
+    panel = draft()
+    panel["assays"][0]["prediction"].update(changes)
+    snapshot = freeze(panel)
+    assay = snapshot["assays"][0]
+    if status == "excluded":
+        assay["observed"] = {"status": status, "exclusion_reason": "fixture"}
+    elif status != "pending":
+        observe(assay, bands, status)
+    records = reconcile(snapshot)
+    assert records[0]["visible_extra_call"] is None
+    assert records[0]["visible_extra_omission"] == reason
+    rates = compute_metrics(records)["rates"]
+    for key in ("assay_visible_extra_sensitivity", "assay_visible_extra_false_positive_rate"):
+        assert rates[key] == {"k": 0, "n": 0, "rate": None, "ci95": None}
+
+
 def test_ambiguous_assignment_does_not_inflate_event_metrics():
     panel = draft()
     panel["assays"][0]["prediction"].update(expected_off_target_sizes=[175], specific=False)

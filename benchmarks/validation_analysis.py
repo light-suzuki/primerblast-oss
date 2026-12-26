@@ -18,6 +18,30 @@ from benchmarks.validation_manifest import (
 )
 
 
+def _visible_extra_call(record):
+    """Compare presence alone, conditional on interpretable undigested bands."""
+    if record["status"] not in ("confirmed", "extra_bands", "unexpected_sizes"):
+        return None, record["status"]
+    if record["search_completeness"] != "complete":
+        return None, "incomplete_or_unknown_search"
+    if record["specific"] is None or record["rank"] == "I":
+        return None, "indeterminate_prediction"
+    bands = record["bands"]
+    if bands["ambiguous_match"]:
+        return None, "ambiguous_assignment"
+    if bands["mixed_origin"]:
+        return None, "mixed_origin"
+    if any(origin == "intended" for _, origin in bands["below_visibility"]):
+        return None, "hidden_intended"
+    if bands["intended_recovered"] is not True:
+        return None, "no_recovered_intended_pattern"
+    # Unmatched observations still count as extras. Requiring scoreable
+    # would remove those observations, including all false negatives.
+    if bands["extra"]:
+        return ("TP" if bands["resolvable_off"] else "FN"), None
+    return ("FP" if bands["resolvable_off"] else "TN"), None
+
+
 def _record(assay):
     observed = assay.get("observed") or {}
     p = assay["prediction"]
@@ -44,6 +68,7 @@ def _record(assay):
         if "caps" in p:
             record["digest"] = digest_patterns(
                 p["caps"], observed.get("digest_bands", {}), minimum)
+    record["visible_extra_call"], record["visible_extra_omission"] = _visible_extra_call(record)
     return record
 
 
@@ -83,6 +108,8 @@ def compute_metrics(records):
     matched = sum(b["matched_off"] for b in attributable)
     predicted = sum(b["resolvable_off"] for b in attributable)
     extras = sum(b["extra"] for b in attributable)
+    calls = [r["visible_extra_call"] for r in assessed]
+    counts = {key: calls.count(key) for key in ("TP", "FN", "FP", "TN")}
     lanes = [lane for r in assessed if r["digest"]
              for lane in r["digest"]["lanes"].values()]
     rates = {
@@ -97,6 +124,8 @@ def compute_metrics(records):
         "predicted_off_band_unobserved": _rate(predicted - matched, predicted),
         "observed_extra_band_explained": _rate(matched, extras),
         "observed_extra_band_unmatched": _rate(extras - matched, extras),
+        "assay_visible_extra_sensitivity": _rate(counts["TP"], counts["TP"] + counts["FN"]),
+        "assay_visible_extra_false_positive_rate": _rate(counts["FP"], counts["FP"] + counts["TN"]),
         "clean_pattern": _proportion(b["clean"] for b in attributable),
         "gel_scoreable_pattern": _proportion(b["scoreable"] for b in bands),
         "digest_pattern_concordance": _proportion(l["concordant"] for l in lanes),
@@ -113,6 +142,7 @@ def compute_metrics(records):
     return {
         "n_assays": len(records), "n_assessed": len(assessed),
         "n_pending": sum(r["status"] == "pending" for r in records),
+        "visible_extra_counts": counts,
         "n_excluded": len(exclusions), "exclusions": exclusions, "rates": rates,
         "discrepancies": [
             {"assay_id": r["assay_id"], "status": r["status"],
@@ -141,6 +171,18 @@ def format_summary(metrics):
     ]
     if not metrics["n_assessed"]:
         lines.extend(["**No assessed assays. No empirical calibration.**", ""])
+    counts = metrics["visible_extra_counts"]
+    lines.extend([
+        "Visible extra bands in undigested assays only (presence, regardless of size match).",
+        "%d of %d assessed assays eligible. Product identity remains unverified."
+        % (sum(counts.values()), metrics["n_assessed"]),
+        "",
+        "| Observed | Predicted extra | Predicted no extra |",
+        "|---|---:|---:|",
+        "| Extra | %(TP)d | %(FN)d |" % counts,
+        "| No extra | %(FP)d | %(TN)d |" % counts,
+        "",
+    ])
     lines.extend(["| Outcome | k/n | Rate | 95% CI |", "|---|---:|---:|---:|"])
     for name, cell in metrics["rates"].items():
         rate = "%.1f%%" % (100 * cell["rate"]) if cell["n"] else "n/a"
