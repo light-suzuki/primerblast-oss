@@ -8,8 +8,11 @@ rows. Neither was an experimental reference standard.
 
 ## Measured results
 
-The replay used the specificity engine at `183cf0a`, BLAST+ 2.12.0,
-primer3-py 2.2.0 and the default shared-realignment comparison. The FASTA
+The first replay used the specificity engine at `183cf0a` and shared
+realignment of identical inputs. A second run on the bounded-batch code
+at `5b907e3` used `--independent` with the default one-batch-per-pair
+setting. All counts below were the same. Both used BLAST+ 2.12.0 and
+primer3-py 2.2.0. The FASTA
 digest matched the original provenance. All seven BLAST subjects matched
 the FASTA by identifier and normalized sequence.
 
@@ -28,8 +31,11 @@ the FASTA by identifier and normalized sequence.
 
 All pairs triggered the high-copy flag. Even the smallest per-pair raw count
 was 44,131, so at least one primer in each pair exceeded the 10,000-hit
-threshold. No batch-specific discrepancy was observed. Shared parser output
-is not an independent replication of the realignment stage.
+threshold. No batch-specific discrepancy was observed. In the second run
+the two paths independently realigned the BLAST rows for each of the
+80 primers and agreed on every site and per-primer metadata field.
+Both runs use the same panel, parser and reference. Neither provides
+an independent biological validation set.
 
 **Why the strict check exits with status 1.** One-based panel row 34 has
 21 stored products at 20 distinct size-and-interval combinations. Both current
@@ -81,7 +87,7 @@ one worker, two threads per BLAST invocation and the frozen local-strict
 profile, 50–2,000 bp product range and thermodynamic gate.
 
 ```sh
-python3 benchmarks/replay_batch_panel.py --genome /path/tair10.fa --db /path/tair10 --workers 10
+python3 benchmarks/replay_batch_panel.py --genome /path/tair10.fa --db /path/tair10 --workers 10 --independent
 python3 -m pytest -q tests/test_batch_panel.py
 ```
 

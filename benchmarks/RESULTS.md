@@ -539,6 +539,15 @@ short peaks. Jobs overlapped on a shared workstation. Each path ran once.
   22. Its speedups do not apply to the default sensitivity settings.
   No full-genome measurement at word size 7 with 100 or 500 primers was
   made here. The application defaults remain unchanged.
+- The ten primers match the §11 input digest. Why did the default site
+  count change? In a separate diagnostic run, recording sites immediately
+  before the [identity check](../docs/priming-site-identity.md) gave
+  16,251 occurrences from 1,074,639 HSPs. Exactly 223 sites each had
+  support from two HSPs. Keeping every occurrence and restoring the two
+  corresponding site-count fields reproduced the §11 evidence digest.
+  Deduplicating these occurrences gave 16,028 sites and the current
+  digest. This reconstruction used the current parser. It did not run the
+  September executable.
 - The synthetic continuous benchmark passed all 23 checks, including
   repeated sequences with distinct names, per-query metadata and a
   partial final batch. See the [40-pair regression](../docs/BATCH_PANEL.md)
