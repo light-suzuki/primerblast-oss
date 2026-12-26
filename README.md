@@ -653,10 +653,13 @@ Honest scope, so you know what it does *not* do:
   repeat mask.
 - **dCAPS support is best-effort** and CAPS calls depend on the enzyme table
   (~40 common enzymes), not an exhaustive REBASE set.
-- **Large-scale performance acceptance remains open.** The ten-primer
-  real-genome batch check in §11 did not show a speedup or memory improvement.
-  The larger PR #62 panel in §12 compares outputs with replay/cache assistance;
-  it is not a native runtime benchmark. Wide sweeps remain IO/CPU intensive.
+- **Batch performance depends on the number of raw hits.** The Python
+  functions `screen_primers_with_stats`, `screen_primers` and `in_silico_pcr`
+  accept `batch_size` to limit the number of queries per BLAST process.
+  The default is one batch per database. This bounds the input pool per call,
+  while one repetitive query or the final results can still be large.
+  See the [timing and memory measurements](benchmarks/RESULTS.md#14-batch-screening-and-memory)
+  and the [40-pair comparison](docs/BATCH_PANEL.md) for limitations.
 - **primer-dimer / hairpin analysis needs primer3-py** (optional). With it, each
   pair gets hairpin / self-dimer / cross-dimer scoring and the `multiplex`
   subcommand checks a whole pool; without it, only Primer3's design-time limits

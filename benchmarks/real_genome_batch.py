@@ -36,10 +36,12 @@ def primers_for(genome, count):
 def worker(args):
     genome = Genome(args.genome)
     primers = primers_for(genome, args.count)
-    params = SpecParams(num_threads=args.threads)
+    params = SpecParams(num_threads=args.threads, word_size=args.word_size)
     start = time.perf_counter()
-    if args.worker == 'batch':
-        sites, stats = screen_primers_with_stats(primers, args.db, params, 'blastn', genome)
+    if args.worker in ('batch', 'chunked'):
+        sites, stats = screen_primers_with_stats(
+            primers, args.db, params, 'blastn', genome,
+            batch_size=args.batch_size if args.worker == 'chunked' else None)
     else:
         sites, stats = [], {}
         for name, sequence in primers.items():
@@ -70,7 +72,10 @@ def tree_rss(pid):
 
 def measure(args, count, mode):
     command = [sys.executable, __file__, '--worker', mode, '--count', str(count),
-               '--genome', args.genome, '--db', args.db, '--threads', str(args.threads)]
+               '--genome', args.genome, '--db', args.db, '--threads', str(args.threads),
+               '--word-size', str(args.word_size)]
+    if args.batch_size is not None:
+        command += ['--batch-size', str(args.batch_size)]
     # Redirect output to files so a full pipe cannot block the worker.
     import tempfile
     with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
@@ -97,19 +102,35 @@ def main():
     parser.add_argument('--counts', default='10',
                         help='Comma-separated counts; use 10,100,500 explicitly for the expensive full panel')
     parser.add_argument('--out')
-    parser.add_argument('--worker', choices=['legacy', 'batch'])
+    parser.add_argument('--word-size', type=int, default=SpecParams().word_size,
+                        help='Benchmark seed length. Changing this changes sensitivity.')
+    parser.add_argument('--batch-size', type=int,
+                        help='Also compare a third path capped at this many queries per process')
+    parser.add_argument('--worker', choices=['legacy', 'batch', 'chunked'])
     parser.add_argument('--count', type=int)
     args = parser.parse_args()
+    if args.batch_size is not None and args.batch_size < 1:
+        parser.error('--batch-size must be positive')
     if args.worker:
         print(json.dumps(worker(args))); return
     report = {'database': args.reference_label, 'genome': args.reference_label, 'threads': args.threads,
               'memory_method': 'Sum of /proc VmRSS for worker and descendants, sampled every 10 ms; includes BLAST, excludes supervisor. Shared resident pages may be counted more than once; this is sampled RSS, not an exact physical-memory peak.',
-              'full_length_realign': True, 'results': []}
+              'full_length_realign': True, 'word_size': args.word_size, 'results': []}
+    if args.batch_size is not None:
+        report['batch_size'] = args.batch_size
     for count in [int(value) for value in args.counts.split(',')]:
         legacy, batch = measure(args, count, 'legacy'), measure(args, count, 'batch')
-        equal = legacy['evidence_sha256'] == batch['evidence_sha256']
+        def matches(result):
+            return all(legacy[key] == result[key] for key in ('primers_sha256', 'evidence_sha256'))
+
+        equal = matches(batch)
         row = {'n_primers': count, 'legacy': legacy, 'batch': batch,
                'equal_sites_and_metadata': equal, 'speedup': legacy['seconds'] / batch['seconds']}
+        if args.batch_size is not None:
+            chunked = measure(args, count, 'chunked')
+            equal = equal and matches(chunked)
+            row.update(chunked=chunked, equal_sites_and_metadata=equal,
+                       chunked_speedup=legacy['seconds'] / chunked['seconds'])
         report['results'].append(row)
         if args.out:
             Path(args.out).write_text(json.dumps(report, indent=2))
