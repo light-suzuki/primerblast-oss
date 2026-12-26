@@ -1,6 +1,8 @@
 import gzip
 import os
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -52,6 +54,31 @@ def test_indexed(tmp_path, monkeypatch, csi):
     os.utime(index, (1, 1))
     monkeypatch.setattr(pysam, "TabixFile", lambda *a, **kw: pytest.fail("stale index"))
     assert list(vcf.iter_vcf(path, WINDOW)) == expected
+
+
+def test_index_read_error_never_replays_or_hides_missing_rows(tmp_path, monkeypatch):
+    class Reader:
+        contigs = ("test",)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def fetch(self, *args):
+            yield "test\t10\tfirst\tC\tT\t.\tPASS\t."
+            raise OSError("interrupted index read")
+
+    source = tmp_path / "example.vcf.gz"
+    with gzip.open(source, "wt") as stream:
+        stream.write(SAMPLE)
+    Path(str(source) + ".tbi").touch()
+    monkeypatch.setitem(sys.modules, "pysam", SimpleNamespace(TabixFile=lambda *a, **kw: Reader()))
+    rows = vcf.iter_vcf(source, WINDOW)
+    assert next(rows).id == "first"
+    with pytest.raises(OSError, match="interrupted index read"):
+        next(rows)
 
 
 def test_assay_reads_extracted_bounds(monkeypatch):

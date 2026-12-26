@@ -130,7 +130,6 @@ def variants_in(
 
 
 if __name__ == "__main__":
-    import os
     import tempfile
 
     # The on-disk VCF is empty, so exercise the parser on a synthetic file.
@@ -147,11 +146,10 @@ if __name__ == "__main__":
             "chr2\t100\trs5\tA\tT\t50\tPASS\tDP=20",
         ]
     )
-    tmp = os.path.join(tempfile.gettempdir(), "primerblast_oss_demo.vcf")
-    with open(tmp, "w") as fh:
-        fh.write(sample + "\n")
-
-    variants = parse_vcf(tmp)
+    with tempfile.TemporaryDirectory() as folder:
+        tmp = Path(folder) / "demo.vcf"
+        tmp.write_text(sample + "\n", encoding="utf-8")
+        variants = parse_vcf(str(tmp))
     print(f"parsed {len(variants)} variants")
     for v in variants:
         print(f"  {v.chrom}:{v.pos} {v.ref}>{','.join(v.alt)} "
@@ -161,4 +159,3 @@ if __name__ == "__main__":
     print("variants_in chr1:150-205:")
     for v in window:
         print(f"  {v.chrom}:{v.pos} {v.id}")
-    os.remove(tmp)
