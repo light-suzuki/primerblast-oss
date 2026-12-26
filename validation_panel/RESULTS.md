@@ -1,31 +1,35 @@
-# Wet-lab validation panel — results
+# Validation panel summary
 
-**Status: panel defined, no assessed assays yet.**
+assays: 8 total, 0 assessed, 7 pending, 1 excluded
 
-`validation_panel/manifest.example.json` defines the versioned manifest
-schema (inputs pinned by `sequence_sha256`, protocol metadata, observed
-outcomes, exclusion provenance) and the scoring protocol is documented in
-[`validation_panel/README.md`](README.md). Metrics cannot be reported until
-real wet-lab outcomes are recorded; until then every cell below reads
-`n/a` by design.
+Method `visible-log-gap-v1`. See [definitions and limitations](README.md).
+Rates are descriptive. Wilson intervals assume independent trials,
+which can fail for bands or lanes from the same assay.
 
-## Planned report
+**No assessed assays. No empirical calibration.**
 
-| Metric | Value | n |
-|---|---|---|
-| Off-target detection sensitivity | n/a | — |
-| Off-target false-positive rate | n/a | — |
-| Intended-product amplification success | n/a | — |
-| Rank calibration (A/B/C/D/I) | n/a | — |
-| Risk calibration (low/medium/high) | n/a | — |
-| CAPS digest concordance | n/a | — |
+| Outcome | k/n | Rate | 95% CI |
+|---|---:|---:|---:|
+| amplification_failure | 0/0 | n/a | n/a |
+| single_band_given_specific | 0/0 | n/a | n/a |
+| ambiguous_band_assignment | 0/0 | n/a | n/a |
+| intended_pattern_recovery | 0/0 | n/a | n/a |
+| observed_extra_band | 0/0 | n/a | n/a |
+| predicted_off_band_recall | 0/0 | n/a | n/a |
+| predicted_off_band_unobserved | 0/0 | n/a | n/a |
+| observed_extra_band_explained | 0/0 | n/a | n/a |
+| observed_extra_band_unmatched | 0/0 | n/a | n/a |
+| clean_pattern | 0/0 | n/a | n/a |
+| gel_scoreable_pattern | 0/0 | n/a | n/a |
+| digest_pattern_concordance | 0/0 | n/a | n/a |
+| digest_scoreable_pattern | 0/0 | n/a | n/a |
+| confirmed / rank A | 0/0 | n/a | n/a |
+| confirmed / rank B | 0/0 | n/a | n/a |
+| confirmed / rank C | 0/0 | n/a | n/a |
+| confirmed / rank D | 0/0 | n/a | n/a |
+| confirmed / rank I | 0/0 | n/a | n/a |
+| confirmed / risk_level low | 0/0 | n/a | n/a |
+| confirmed / risk_level medium | 0/0 | n/a | n/a |
+| confirmed / risk_level high | 0/0 | n/a | n/a |
 
-This table is produced by:
-
-```bash
-python benchmarks/validation_analysis.py \
-  --manifest validation_panel/manifest.example.json
-```
-
-Once assays are recorded, the numbers above are filled in and the
-`RESULTS.md` link from the README points here.
+- EXCLUDED: VP-008 (example QC exclusion)

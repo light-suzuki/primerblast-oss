@@ -234,9 +234,10 @@ and offline reproducibility. The evidence to date:
   experimental outcomes (protocol metadata, observed bands, exclusion
   provenance) against immutable in-silico predictions, and
   [`benchmarks/validation_analysis.py`](benchmarks/validation_analysis.py)
-  reports off-target sensitivity / false-positive rate, amplification failure,
-  rank/risk calibration, and CAPS digest concordance. Until real assays are
-  recorded, the panel is defined but uncalibrated
+  reports size-matched visible bands, amplification failures, outcome rates
+  by rank and risk, and CAPS/dCAPS digest patterns. Ranks and risk classes
+  are deterministic heuristics. The panel has no assessed assays and
+  supplies no calibrated probabilities
   ([`validation_panel/RESULTS.md`](validation_panel/RESULTS.md)).
 
 Against **NCBI Primer-BLAST**, no claim of drop-in equivalence is made: NCBI
