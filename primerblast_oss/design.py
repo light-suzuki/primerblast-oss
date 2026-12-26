@@ -193,7 +193,12 @@ def _parse_boulder(out: str, template_id: str) -> Tuple[List[PrimerPair], str]:
         if "=" in line and not line.startswith("="):
             k, v = line.split("=", 1)
             kv[k] = v
-    n = int(kv.get("PRIMER_PAIR_NUM_RETURNED", "0"))
+    try:
+        n = int(kv["PRIMER_PAIR_NUM_RETURNED"])
+    except (KeyError, ValueError) as exc:
+        raise Primer3Error("Missing or invalid PRIMER_PAIR_NUM_RETURNED") from exc
+    if n < 0:
+        raise Primer3Error("Negative PRIMER_PAIR_NUM_RETURNED")
     pairs: List[PrimerPair] = []
     for i in range(n):
         try:
@@ -219,8 +224,8 @@ def _parse_boulder(out: str, template_id: str) -> Tuple[List[PrimerPair], str]:
             )
             if set(pair.forward) <= set("ACGT") and set(pair.reverse) <= set("ACGT"):
                 pairs.append(pair)
-        except KeyError:
-            continue
+        except (KeyError, IndexError, ValueError) as exc:
+            raise Primer3Error(f"Malformed Primer3 output for pair {i}: {exc}") from exc
     explain = kv.get("PRIMER_PAIR_EXPLAIN", "")
     return pairs, explain
 
