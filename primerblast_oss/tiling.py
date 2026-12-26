@@ -99,13 +99,11 @@ def design_tiling(
             target=None,
             num_return=candidates_per_tile,
         )
-        try:
-            pairs, _explain = design_primers(
-                template_id, seq, design, primer3_bin)
-        except Exception:
-            pairs = []
+        pairs, _explain = design_primers(
+            template_id, seq, design, primer3_bin)
         if not pairs:
-            if window_start >= region_end - amplicon_min:
+            # A further shift would snap back to this same terminal window.
+            if window_start + window_length - 1 == region_end:
                 break
             current = window_start + max(1, amplicon_min // 2)
             continue
