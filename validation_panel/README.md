@@ -1,102 +1,131 @@
-# Wet-lab validation panel
+# Prospective plant validation panel
 
-Computational concordance benchmarks ([benchmarks/RESULTS.md](../benchmarks/RESULTS.md))
-establish that the tool implements its own model consistently. They do **not**
-measure the outcome that matters for `rank A` / `specific` / `risk low`:
-whether a primer pair produces the predicted bands in a real PCR. This panel
-is the bridge between in-silico predictions and experimental outcomes.
+[Results](RESULTS.md) currently contain **zero assessed assays**. The
+[computational benchmarks](../benchmarks/RESULTS.md) and synthetic unit tests
+provide no empirical calibration of rank, specificity or risk. The method
+below was defined without consulting prospective observations. No prediction
+weights or thresholds were fitted.
 
-## Layout
+## Versioned inputs and outputs
 
-| File | Purpose |
-|---|---|
-| `manifest.example.json` | Versioned, machine-readable panel: immutable inputs (`sequence_sha256`), expected observations, protocol metadata, observed outcomes, exclusion provenance |
-| `RESULTS.md` | Concise benchmark report linked from the README (currently empty of wet-lab data) |
-| `benchmarks/validation_analysis.py` | Reconciles observed vs predicted and computes the panel metrics |
+From the repository root, regenerate the empty report with
 
-The manifest is **schema 1.x** (key `schema_version`). The analysis script
-rejects other schemas.
-
-## Panel composition (target)
-
-Cover, per the design in issue #15:
-
-- unique loci, recent paralogs, tandem duplications, repeats, organellar
-  off-targets;
-- clean pairs and deliberately marginal pairs spanning the A–D / risk range;
-- primer-site SNPs/indels, especially in the terminal 5 bases;
-- CAPS markers with observed digest patterns;
-- multiple plant genome sizes and at least several cultivars/accessions
-  (private cultivar genomes may use hashed identifiers, keeping a fully
-  public subset reproducible);
-- negative cases: no amplification, weak amplification, multiple bands,
-  unexpected band sizes.
-
-## Protocol and scoring rules
-
-- **Prediction blocks are immutable.** Fill `prediction` once from a design
-  run at panel-definition time; never edit them afterwards. `sequence_sha256`
-  pins the primer inputs — the analysis script flags any mismatch as an
-  integrity issue.
-- **Detection limit:** absence of a visible gel band is *not* proof that a
-  sequence-level off-target does not exist. Record the gel percentage, ladder,
-  and the smallest resolved band; flag off-targets predicted near the
-  detection limit rather than counting them as experimentally absent.
-- **Replicates:** an assay needs ≥ 2 independent replicates to be assessed.
-  Record `replicate_agreement`; disagreement blocks the outcome until
-  resolved.
-- **Statuses:**
-  - `confirmed` — intended band at the expected size, no extra bands;
-  - `weak_amplification` — intended band faint but reproducible;
-  - `failed_amplification` — no product;
-  - `extra_bands` — additional bands beyond the intended one;
-  - `unexpected_sizes` — band(s) present but sizes do not match prediction;
-  - `pending` — not yet assessed;
-  - `excluded` — never used in metrics; the `exclusion_reason` is
-    mandatory and retained for provenance (e.g. failed QC, contaminated run).
-- **Blinding:** record `observed` without looking at `prediction` where
-  practical; the manifest allows filling observed first and prediction later,
-  as long as prediction is finalised before the analysis run that includes
-  the assay.
-- **Band identity:** when an extra band could be the predicted off-target or
-  something else, sequence the amplicon and record `amplicon_sequenced:
-  true`.
-
-## Metrics
-
-`benchmarks/validation_analysis.py` reports:
-
-- off-target **sensitivity** (observed extra bands that were predicted);
-- off-target **false-positive rate** of predicted off-targets;
-- **amplification failure rate** among predicted intended products;
-- **calibration** of `rank` and `risk_level` against success probability;
-- success stratified by repetitive vs non-repetitive locus class;
-- CAPS predicted-vs-observed digest **concordance**.
-
-Denominators are printed explicitly; a cell with no data reads `n/a`.
-
-## How to use
-
-```bash
-# after recording observed outcomes in a manifest:
-python benchmarks/validation_analysis.py \
-  --manifest validation_panel/manifest.example.json \
-  --csv /tmp/panel-summary.csv
+```sh
+python benchmarks/validation_analysis.py --manifest validation_panel/manifest.example.json --markdown validation_panel/RESULTS.md
 ```
 
-New assays are added to the manifest as JSON entries (copy one from the
-example, replace the inputs, and compute the primer hash with:
+The public example is a legacy schema 1.0 inventory. Its existing primer
+hashes are checked. Legacy inventories can list pending and excluded assays.
+Assessed rows require schema 1.1 prospective locks. Never upgrade historical
+observations by retrospectively freezing their predictions.
 
-```bash
-python -c "import hashlib,sys; print(hashlib.sha256(('%s|%s' % (sys.argv[1], sys.argv[2])).encode()).hexdigest())" FWD REV
+For schema 1.1 the [synthetic draft fixture](../tests/test_validation_panel.py)
+shows the JSON structure using sentinel data. The commands below refer to
+local records. Keep private inputs, observations and generated reports out of
+this public repository.
+
+```sh
+python benchmarks/validation_analysis.py --manifest draft.json --freeze locked.json
+python benchmarks/validation_analysis.py --manifest observations.json --csv events.csv --markdown report.md
 ```
 
-When an assay's observed outcome contradicts a prediction, first confirm the
-protocol metadata (annealing temperature, Mg2+, cycles) matches the intended
-conditions, then keep the entry and record the discrepancy — contradictory
-data calibrates the model.
+1. Freeze a complete, pending inventory with no outcomes. The destination
+   must be new. Retain an independently versioned copy of the snapshot.
+2. In a copy (`observations.json`), only `assays[].observed` may change.
+   Record any exclusions instead of deleting entries. Predeclare exclusion
+   rules in panel metadata where possible and retain deviations and reasons.
+3. Integrity and schema errors stop analysis before output. The CSV contains
+   one row per assay with nested JSON for band events and digest lanes. The
+   Markdown lists exclusions, failures and discrepancies as well as rates.
 
-## Excluded / inconclusive provenance
+The primer SHA-256 covers UTF-8 `forward|reverse`. Each `prediction_sha256`
+covers a JSON array of the panel header (all non-assay fields plus sorted
+`assay_ids`) and the complete assay except `observed` and the prediction
+hash itself. Python JSON encoding uses sorted keys, compact separators, UTF-8
+without ASCII escaping and no non-finite numbers. List order and numeric
+representations matter. Changes to prediction, raw evidence, protocol,
+identity, strata, model or membership invalidate the corresponding checks.
+These checks detect edits relative to stored hashes. They cannot authenticate
+an author or establish timing if someone replaces the entire snapshot.
 
-Never delete an assay from the manifest. Mark it `excluded` with an explicit
-reason; the analysis lists every exclusion. This keeps the panel auditable.
+### Required schema 1.1 fields
+
+- `schema_version` = `"1.1"`, `panel_version`, `assays`, and
+  `matching` = `{"method":"visible-log-gap-v1","min_log10_gap":0.04}`.
+- `provenance` includes `package_version`, `git_revision` (use
+  `"unavailable"` if unknown), `reference_id` (database identity or
+  fingerprint), nonempty `specificity_parameters` and `model_versions`
+  for specificity, gel, risk and restriction. Record the prediction run's
+  versions, not those of a subsequent analysis environment. Retain additional
+  per-assay raw evidence in `prediction` independently of aggregate scores.
+- Each assay has unique `assay_id`, `category`, optional `variant_class`
+  (default unknown), `primers.forward`, `primers.reverse` and a `prediction`
+  containing `expected_band_sizes`, `expected_off_target_sizes`, `specific`
+  (boolean or null), `search_completeness`, `rank` (A/B/C/D/I),
+  `risk_score` and `risk_level` (low/medium/high). The size lists contain
+  one positive integer bp value per predicted product, including duplicates.
+- `protocol` records `replicates_planned`, `annealing_temperature_c`,
+  `magnesium_mm`, `cycles`, `gel_percent`, `ladder`, and `min_visible_bp`.
+- `observed.status` defaults to `pending`. `excluded` requires a nonblank
+  `exclusion_reason`. Both are outside outcome denominators. Assessed statuses
+  are `confirmed` (intended pattern without extras), `weak_amplification`,
+  `failed_amplification` (empty sizes), `extra_bands` and `unexpected_sizes`.
+  Assessment requires `replicates_completed` ≥ 2, `replicate_agreement` true,
+  and consistent undigested `band_count` and `band_sizes`. Unresolved
+  disagreements stay pending. Independent status labels are retained even
+  when measured sizes disagree with predictions.
+- For CAPS and dCAPS, `prediction.caps` contains `enzyme`, `fragments_a`,
+  `fragments_b` and `background_sizes` (predicted post-digest background,
+  explicitly empty when none). `observed.digest_bands` maps independently
+  labeled AA, AB or BB lanes to measured sizes. Missing keys mean unavailable
+  lanes. Empty arrays mean observed lanes with no bands. A manual
+  `caps_concordant` flag cannot substitute for fragment measurements.
+
+## Visible-band comparison and denominators
+
+`visible-log-gap-v1` uses the [gel model](../primerblast_oss/gel.py)
+criterion |log10(a) − log10(b)| < 0.04 for co-migration and size matches.
+This is a fixed compatibility rule, without an inferred adjustment from
+ladder or gel percentage. Predicted sizes below the recorded visibility
+limit are listed separately. Observations below that declared limit require
+metadata review. Adjacent compatible predicted sizes form one event by
+transitive grouping. Origin and multiplicity remain in the CSV. Each observed
+size in ascending order goes to the first unused event with any compatible
+member. A match to multiple candidates or competition for an already matched
+event flags ambiguous assignment.
+
+- **Assays.** Amplification failure uses all assessed assays predicting an
+  intended product. Single-band rate further requires `specific=true`.
+  Confirmation rates by rank, risk, locus and variant class use the recorded
+  `confirmed` status within that intended-product cohort. They are descriptive
+  fractions, not predictions of future success.
+- **Attribution.** Ambiguous assignment is reported over assessed assays.
+  Such rows are omitted from recovery, extra, clean and event fractions.
+  Extra-band rate counts assays with any observed band outside intended
+  events. Recovery requires all visible intended events matched. A clean
+  pattern also requires zero extras. Both require a visible intended event.
+  A mixed intended/background event can look clean without identifying
+  either product.
+- **Events.** Off-band recall and unobserved fraction divide matched and
+  missing background-only events by predicted visible background-only
+  events. Explained and unmatched fractions divide matches and unmatched
+  observations by observed extras. A predicted 800 bp event and an unrelated
+  observed 250 bp extra give one miss and one unmatched extra. There is no
+  conventional false-positive rate without defined true negatives. Visibility
+  and size agreement cannot establish sequence identity or product absence.
+- **Gel scoreability.** Among assessed assays with a visible intended event,
+  require all intended products visible and matched, no mixed event, no
+  ambiguous assignment and no unmatched observation. Matched separate
+  background bands are permitted. This describes undigested patterns only.
+- **Digest lanes.** AA uses A fragments, BB uses B, AB uses both. Include
+  the same digest background in each. Among observed lanes with visible
+  intended fragments, concordance requires complete one-to-one agreement
+  of visible events without ambiguity or extras. Scoreability additionally
+  requires AA/AB/BB distinguishability using the existing
+  `genotype_pattern_discrimination` on visible fragments with background.
+
+Every cell shows numerator and denominator. Empty cells read `n/a`.
+Wilson 95% intervals are nominal and can understate uncertainty for
+correlated bands, lanes or assays. Independent outcomes and a held-out or
+fresh evaluation set are still needed before any threshold refit can be
+validated. Keep exploratory changes and historical model versions separate.
