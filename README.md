@@ -120,7 +120,7 @@ A local, open-source, Primer-BLAST-style **command-line tool** for plant breedin
 and genetics. It designs PCR primers with **Primer3** and verifies their
 **specificity** entirely offline against local BLAST+ databases — including
 unpublished genomes and several cultivars at once — and adds in-silico PCR,
-whole-region tiling, SNP-under-primer detection, amplicon conservation analysis,
+whole-region tiling, SNP-under-primer detection, product-size comparisons,
 CAPS/dCAPS and allele-specific PCR (AS-PCR / tetra-ARMS) marker design, and an experimenter-facing risk score.
 
 The browser's **Enzymes / 制限酵素** tab includes an offline 1,088-name catalog,
@@ -453,9 +453,18 @@ python -m primerblast_oss sequence \
 
 Resolves a target from a **local genome + GFF3/VCF**, designs primers, checks
 specificity across **several reference genomes**, flags **SNPs under primers**,
-scores **amplicon conservation**, runs an optional **CAPS/dCAPS** enzyme scan,
+compares **predicted product sizes**, runs an optional **CAPS/dCAPS** enzyme scan,
 and assigns an experimenter **risk (low/medium/high)**. Outputs text, JSON,
 CSV, BED, an oligo **order table**, or a self-contained **HTML** report.
+
+The legacy `conserved_refs`, `conserved_fraction` and `conservation` fields describe
+product-size compatibility. A similarly sized off-target product can count toward
+this measure. Size alone cannot establish that the intended locus was recovered.
+The score calculation is unchanged. When reference names repeat, numbered labels
+follow database input order so each reference retains its own report entry.
+
+`conserved_refs` などの従来の項目は、標的外も含めた予測産物のサイズ一致を表します。
+この値だけでは標的座位の保存を確認できません。同名の参照がある場合は入力順の番号で区別します。
 
 ```bash
 DB=/path/to/blastdb
@@ -554,7 +563,7 @@ items are partial — see [Limitations](#limitations).
 |---|---|---|
 | 1 | weak at batch / many regions | `markers`, `assay` over BED/gene lists; CLI + library, scriptable |
 | 2 | poor fit for local / custom assemblies | everything runs on local FASTA + BLAST DB; `makedb` helper |
-| 3 | weak multi-reference comparison | `--db` repeatable; amplicon **conservation** scored per reference |
+| 3 | weak multi-reference comparison | Repeat `--db` to compare predicted product sizes across references |
 | 4 | whole-chromosome design is clumsy | `tile` + `markers` generate primers across whole regions/intervals |
 | 5 | primer strand/orientation unclear | every binding site reports strand, 5'/3' coords, extension direction |
 | 6 | unexpected side products hard to read | BLAST hits **paired into predicted amplicons** with sizes |

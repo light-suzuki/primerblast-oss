@@ -1,4 +1,4 @@
-"""Variant-aware checks: primer footprints and amplicon conservation."""
+"""Variant-aware checks: primer footprints and product-size compatibility."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -142,12 +142,21 @@ def amplicon_variants(chrom: str, start: int, end: int,
             and int(variant.pos) <= hi]
 
 
+def reference_labels(databases: Sequence[str]) -> List[str]:
+    """Disambiguate repeated basenames by input order without exposing paths."""
+    names = [str(db).replace("\\", "/").rstrip("/").split("/")[-1] for db in databases]
+    if len(set(names)) == len(names) and all(names):
+        return names
+    return [f"#{index} {name}" for index, name in enumerate(names, 1)]
+
+
 def conservation_from_per_db(per_db: Sequence[Dict], designed_size: int,
                              tol: int = 15) -> Dict:
+    """Legacy conservation keys describe size matches, including off-targets."""
     conserved: List[str] = []
     details: Dict[str, Dict] = {}
-    for result in per_db:
-        db = result["db"].split("/")[-1]
+    labels = reference_labels([result["db"] for result in per_db])
+    for db, result in zip(labels, per_db):
         products = list(result.get("on_target", [])) + list(result.get("off_target", []))
         hit = None
         for amplicon in products:
@@ -156,6 +165,7 @@ def conservation_from_per_db(per_db: Sequence[Dict], designed_size: int,
                 hit = amplicon
                 break
         details[db] = {
+            "size_compatible": hit is not None,
             "conserved": hit is not None,
             "size": hit.size if hit else None,
             "fwd_mismatch": hit.fwd_mismatch if hit else None,
@@ -164,6 +174,8 @@ def conservation_from_per_db(per_db: Sequence[Dict], designed_size: int,
         if hit is not None:
             conserved.append(db)
     return {
+        "basis": "product_size_only",
+        "size_compatible_refs": list(conserved),
         "conserved_in": conserved,
         "n_conserved": len(conserved),
         "n_refs": len(per_db),

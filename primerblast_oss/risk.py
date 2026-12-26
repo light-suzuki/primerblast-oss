@@ -91,7 +91,7 @@ def assess_risk(
         reasons.append("off-target not resolvable from the intended band by size")
     if conserved_fraction is not None and conserved_fraction < 1.0:
         score -= 20.0 * (1.0 - conserved_fraction)
-        reasons.append("amplicon conserved in only %.0f%% of references" % (conserved_fraction * 100.0))
+        reasons.append("size-compatible product observed in %.0f%% of references" % (conserved_fraction * 100.0))
     if repeat_overlap:
         score -= 10.0
         reasons.append("primer overlaps an annotated repeat region")
@@ -135,5 +135,6 @@ def assess_risk(
             "snp_in_primer_3prime": snp_in_primer_3prime,
             "gel_distinguishable": gel_distinguishable,
             "conserved_fraction": conserved_fraction,
+            "size_compatible_fraction": conserved_fraction,
         },
     )
