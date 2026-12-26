@@ -1,0 +1,38 @@
+{
+  "database": "TAIR10",
+  "genome": "TAIR10",
+  "threads": 2,
+  "memory_method": "Sum of /proc VmRSS for worker and descendants, sampled every 10 ms; includes BLAST, excludes supervisor. Shared resident pages may be counted more than once; this is sampled RSS, not an exact physical-memory peak.",
+  "full_length_realign": true,
+  "results": [
+    {
+      "n_primers": 10,
+      "legacy": {
+        "seconds": 371.3400467639999,
+        "n_sites": 16028,
+        "evidence_sha256": "d3059a57abc9e81861d46b2a1ecc6e6e0376a75cd6b4dd3a58b8e96860d8e17f",
+        "primers_sha256": "0680d1b50146e6a1617ab3c30b0cf6c861b9b2b71a176d03ecabdc4bee9c0bae",
+        "sampled_process_tree_peak_mib": 676.875
+      },
+      "batch": {
+        "seconds": 523.4455389769998,
+        "n_sites": 16028,
+        "evidence_sha256": "d3059a57abc9e81861d46b2a1ecc6e6e0376a75cd6b4dd3a58b8e96860d8e17f",
+        "primers_sha256": "0680d1b50146e6a1617ab3c30b0cf6c861b9b2b71a176d03ecabdc4bee9c0bae",
+        "sampled_process_tree_peak_mib": 2476.33203125
+      },
+      "equal_sites_and_metadata": true,
+      "speedup": 0.7094148657561041,
+      "chunked": {
+        "seconds": 406.8345804510002,
+        "n_sites": 16028,
+        "evidence_sha256": "d3059a57abc9e81861d46b2a1ecc6e6e0376a75cd6b4dd3a58b8e96860d8e17f",
+        "primers_sha256": "0680d1b50146e6a1617ab3c30b0cf6c861b9b2b71a176d03ecabdc4bee9c0bae",
+        "sampled_process_tree_peak_mib": 968.203125
+      },
+      "chunked_speedup": 0.9127543837408008
+    }
+  ],
+  "word_size": 7,
+  "batch_size": 2
+}

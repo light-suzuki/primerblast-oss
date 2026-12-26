@@ -1,0 +1,92 @@
+{
+  "database": "TAIR10",
+  "genome": "TAIR10",
+  "threads": 2,
+  "memory_method": "Sum of /proc VmRSS for worker and descendants, sampled every 10 ms; includes BLAST, excludes supervisor. Shared resident pages may be counted more than once; this is sampled RSS, not an exact physical-memory peak.",
+  "full_length_realign": true,
+  "word_size": 16,
+  "results": [
+    {
+      "n_primers": 10,
+      "legacy": {
+        "seconds": 0.4752590750001673,
+        "n_sites": 22,
+        "evidence_sha256": "dd5882d288d2309a063d0c03c9ef07e576c579755b69fb872dbd2671824b8ca4",
+        "primers_sha256": "0680d1b50146e6a1617ab3c30b0cf6c861b9b2b71a176d03ecabdc4bee9c0bae",
+        "sampled_process_tree_peak_mib": 83.84375
+      },
+      "batch": {
+        "seconds": 0.054589127000099325,
+        "n_sites": 22,
+        "evidence_sha256": "dd5882d288d2309a063d0c03c9ef07e576c579755b69fb872dbd2671824b8ca4",
+        "primers_sha256": "0680d1b50146e6a1617ab3c30b0cf6c861b9b2b71a176d03ecabdc4bee9c0bae",
+        "sampled_process_tree_peak_mib": 79.69140625
+      },
+      "equal_sites_and_metadata": true,
+      "speedup": 8.706112391196557,
+      "chunked": {
+        "seconds": 0.05673974999990605,
+        "n_sites": 22,
+        "evidence_sha256": "dd5882d288d2309a063d0c03c9ef07e576c579755b69fb872dbd2671824b8ca4",
+        "primers_sha256": "0680d1b50146e6a1617ab3c30b0cf6c861b9b2b71a176d03ecabdc4bee9c0bae",
+        "sampled_process_tree_peak_mib": 86.55078125
+      },
+      "chunked_speedup": 8.376122118989848
+    },
+    {
+      "n_primers": 100,
+      "legacy": {
+        "seconds": 5.0544036710000455,
+        "n_sites": 687,
+        "evidence_sha256": "206f76395bbda45c68a5d5302aa090bd24df82ea69da56c9846782d7bcb458c4",
+        "primers_sha256": "a02b385203e4a06aa115f0f5556844be0658d643eaa7cca1069605afa8e4737a",
+        "sampled_process_tree_peak_mib": 89.6640625
+      },
+      "batch": {
+        "seconds": 0.23506393200000275,
+        "n_sites": 687,
+        "evidence_sha256": "206f76395bbda45c68a5d5302aa090bd24df82ea69da56c9846782d7bcb458c4",
+        "primers_sha256": "a02b385203e4a06aa115f0f5556844be0658d643eaa7cca1069605afa8e4737a",
+        "sampled_process_tree_peak_mib": 107.96484375
+      },
+      "equal_sites_and_metadata": true,
+      "speedup": 21.502251017395498,
+      "chunked": {
+        "seconds": 0.6690702209998562,
+        "n_sites": 687,
+        "evidence_sha256": "206f76395bbda45c68a5d5302aa090bd24df82ea69da56c9846782d7bcb458c4",
+        "primers_sha256": "a02b385203e4a06aa115f0f5556844be0658d643eaa7cca1069605afa8e4737a",
+        "sampled_process_tree_peak_mib": 92.33984375
+      },
+      "chunked_speedup": 7.554369500180059
+    },
+    {
+      "n_primers": 500,
+      "legacy": {
+        "seconds": 26.647812293000015,
+        "n_sites": 2660,
+        "evidence_sha256": "738bb64880ef60ec3e4bd0f2cd44c1ae40f09166172466c0094f459abcca9995",
+        "primers_sha256": "9f9f6998bc84066d568aabf94615b222c990df12a87d80617bd4ef547ae406b0",
+        "sampled_process_tree_peak_mib": 92.69140625
+      },
+      "batch": {
+        "seconds": 0.7460768240000561,
+        "n_sites": 2660,
+        "evidence_sha256": "738bb64880ef60ec3e4bd0f2cd44c1ae40f09166172466c0094f459abcca9995",
+        "primers_sha256": "9f9f6998bc84066d568aabf94615b222c990df12a87d80617bd4ef547ae406b0",
+        "sampled_process_tree_peak_mib": 144.453125
+      },
+      "equal_sites_and_metadata": true,
+      "speedup": 35.71724980026723,
+      "chunked": {
+        "seconds": 3.7173634450000463,
+        "n_sites": 2660,
+        "evidence_sha256": "738bb64880ef60ec3e4bd0f2cd44c1ae40f09166172466c0094f459abcca9995",
+        "primers_sha256": "9f9f6998bc84066d568aabf94615b222c990df12a87d80617bd4ef547ae406b0",
+        "sampled_process_tree_peak_mib": 94.23828125
+      },
+      "chunked_speedup": 7.168471064846252
+    }
+  ],
+  "batch_size": 10
+}

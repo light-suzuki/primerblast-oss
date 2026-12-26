@@ -32,6 +32,7 @@ from primerblast_oss.genome import Genome, revcomp               # noqa: E402
 from primerblast_oss.pipeline import run_pipeline                # noqa: E402
 from primerblast_oss.specificity import (                        # noqa: E402
     SpecParams, in_silico_pcr, pair_specificity,
+    priming_sites_with_stats, screen_primers_with_stats,
 )
 
 
@@ -119,6 +120,23 @@ def run_benchmark(max_seconds: float) -> dict:
         fasta, db = build_fixture(tmp)
         genome = Genome(str(fasta))
         sp = SpecParams(min_product=40, max_product=220, max_target_seqs=5000)
+
+        # Exercise routing as well as equality for repeated input under distinct labels.
+        pool = {"left copy": FWD, "right|copy": REV, "repeat": FWD}
+        legacy = timed("individual_queries", lambda: [
+            priming_sites_with_stats(seq, key, str(db), sp, "blastn", genome)
+            for key, seq in pool.items()
+        ], timings)
+        batch_sites, batch_stats = timed("batch_queries", lambda:
+            screen_primers_with_stats(pool, str(db), sp, "blastn", genome), timings)
+        checks["batch_sites"] = bool(batch_sites) and batch_sites == [
+            site for sites, _ in legacy for site in sites]
+        checks["batch_metadata"] = batch_stats == {
+            key: item[1] for key, item in zip(pool, legacy)}
+
+        bounded = timed("bounded_queries", lambda:
+            screen_primers_with_stats(pool, str(db), sp, "blastn", genome, batch_size=2), timings)
+        checks["bounded_queries"] = bounded == (batch_sites, batch_stats)
 
         check_res = timed(
             "in_silico_pcr",

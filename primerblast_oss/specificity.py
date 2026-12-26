@@ -11,6 +11,7 @@ import shutil
 import subprocess
 from contextlib import nullcontext
 from functools import lru_cache
+from itertools import islice
 from . import progress
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -204,7 +205,8 @@ def _run_blast(primer: str, db: str, sp: SpecParams, blastn: str) -> str:
 
 
 def _run_blast_batch(
-    primers: Dict[str, str], db: str, sp: SpecParams, blastn: str
+    primers: Dict[str, str], db: str, sp: SpecParams, blastn: str,
+    start_index: int = 0,
 ) -> Tuple[str, Dict[str, str]]:
     """Run all primers against one database in a single BLAST process.
 
@@ -214,7 +216,7 @@ def _run_blast_batch(
     """
     id_to_name: Dict[str, str] = {}
     records: List[str] = []
-    for index, (name, sequence) in enumerate(primers.items()):
+    for index, (name, sequence) in enumerate(primers.items(), start_index):
         query_id = "PBO%08d" % index
         id_to_name[query_id] = name
         records.append(">%s\n%s\n" % (query_id, sequence))
@@ -621,21 +623,54 @@ def priming_sites(primer: str, primer_id: str, db: str, sp: SpecParams,
 
 
 def screen_primers(primers: Dict[str, str], db: str, sp: SpecParams,
-                   blastn: str, genome=None) -> List[PrimingSite]:
+                   blastn: str, genome=None, *, batch_size: Optional[int] = None,
+                   cancel_check: Optional[Callable[[], bool]] = None) -> List[PrimingSite]:
     sites, _stats = screen_primers_with_stats(
-        primers, db, sp, blastn, genome)
+        primers, db, sp, blastn, genome, batch_size=batch_size, cancel_check=cancel_check)
     return sites
 
 
 def screen_primers_with_stats(
-    primers: Dict[str, str], db: str, sp: SpecParams, blastn: str, genome=None
+    primers: Dict[str, str], db: str, sp: SpecParams, blastn: str, genome=None,
+    *, batch_size: Optional[int] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
 ) -> Tuple[List[PrimingSite], Dict[str, PrimerHitStats]]:
-    """Screen a primer pool with one BLAST invocation per database."""
+    """Screen in input order, by default in one BLAST invocation per DB.
+
+    Set batch_size to cap the primers per invocation. Raw output is retained
+    for one batch at a time. This does not cap one primer's hits or the
+    returned sites. Cancellation is cooperative between BLAST calls.
+    """
+    if batch_size is not None and (
+            isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1):
+        raise ValueError("batch_size must be a positive integer or None")
     if not primers:
         return [], {}
 
+    if cancel_check is not None and cancel_check():
+        raise CancelledError("primer screening cancelled by caller")
+    if batch_size is None or batch_size >= len(primers):
+        return _screen_batch(primers, db, sp, blastn, genome)
+    remaining = iter(primers.items())
+    sites: List[PrimingSite] = []
+    stats: Dict[str, PrimerHitStats] = {}
+    for start in range(0, len(primers), batch_size):
+        if start and cancel_check is not None and cancel_check():
+            raise CancelledError("primer screening cancelled by caller")
+        pool = dict(islice(remaining, batch_size))
+        found, evidence = _screen_batch(pool, db, sp, blastn, genome, start)
+        sites.extend(found)
+        stats.update(evidence)
+        del found, evidence
+    return sites, stats
+
+
+def _screen_batch(
+    primers: Dict[str, str], db: str, sp: SpecParams, blastn: str, genome=None,
+    start_index: int = 0,
+) -> Tuple[List[PrimingSite], Dict[str, PrimerHitStats]]:
     progress.report('blast', database=db, primer=None)
-    output, id_to_name = _run_blast_batch(primers, db, sp, blastn)
+    output, id_to_name = _run_blast_batch(primers, db, sp, blastn, start_index)
     rows_by_name: Dict[str, List[str]] = {name: [] for name in primers}
     for line in output.splitlines():
         if not line.strip():
@@ -646,12 +681,13 @@ def screen_primers_with_stats(
             raise BlastError(
                 "BLAST returned an unknown query id %r in batched output" % query_id)
         rows_by_name[name].append(line)
+    del output
 
     sites: List[PrimingSite] = []
     stats: Dict[str, PrimerHitStats] = {}
     for name, sequence in primers.items():
         primer_sites, primer_stats = _priming_sites_from_output(
-            sequence, name, "\n".join(rows_by_name[name]), sp, genome)
+            sequence, name, "\n".join(rows_by_name.pop(name)), sp, genome)
         sites.extend(primer_sites)
         stats[name] = primer_stats
     return sites, stats
@@ -870,15 +906,18 @@ def in_silico_pcr(
     thermo_params=None,
     thermo_gate: bool = True,
     cancel_check: Optional[Callable[[], bool]] = None,
+    *, batch_size: Optional[int] = None,
 ) -> Dict:
     sp = sp or SpecParams()
-    if cancel_check is not None and cancel_check():
+    if batch_size is None and cancel_check is not None and cancel_check():
         raise CancelledError("in-silico PCR cancelled by caller")
     blastn = _detect_blastn(blastn_bin)
     session = genome.read_session() if hasattr(genome, 'read_session') else nullcontext()
     with session:
+        batch_options = {} if batch_size is None else {
+            "batch_size": batch_size, "cancel_check": cancel_check}
         sites, hit_stats = screen_primers_with_stats(
-            primers, db, sp, blastn, genome)
+            primers, db, sp, blastn, genome, **batch_options)
         candidate_sites = sites
         sites, viable_sites, thermo_site_stats = annotate_thermo(
             sites, primers, genome, thermo_params, thermo_gate)

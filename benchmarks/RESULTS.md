@@ -506,6 +506,57 @@ inputs. Predicted products expose fragment lengths, per-product FASTA downloads
 and text copying. Zero-product results explain why no product FASTA exists;
 failed extraction retains a product's coordinates/length and reports the error.
 
+## 14. Batch screening and memory
+
+The 2026-12-26 TAIR10 comparison used Linux on WSL2, BLAST+ 2.12.0,
+two BLAST threads and full-length realignment. Each row compares the
+same primers and reference across three paths. Both primer digests and
+the digests over all ordered sites and per-primer metadata agreed across
+all three paths within every row. One invocation per primer is the baseline.
+The third path limits the number of queries per BLAST process.
+
+Each timing cell shows **wall seconds / sampled peak MiB**. RSS was
+sampled every 10 ms for the worker and its descendants including BLAST.
+This excludes the supervisor, may double count shared pages and can miss
+short peaks. Jobs overlapped on a shared workstation. Each path ran once.
+
+| Word size | Primers | Sites | Individual | One batch | Bounded batch | Queries per batch |
+|---:|---:|---:|---:|---:|---:|---:|
+| 7 | 10 | 16,028 | 371.34 / 676.9 | 523.45 / 2476.3 | 406.83 / 968.2 | 2 |
+| 16 | 10 | 22 | 0.48 / 83.8 | 0.05 / 79.7 | 0.06 / 86.6 | 10 |
+| 16 | 100 | 687 | 5.05 / 89.7 | 0.24 / 108.0 | 0.67 / 92.3 | 10 |
+| 16 | 500 | 2,660 | 26.65 / 92.7 | 0.75 / 144.5 | 3.72 / 94.2 | 10 |
+
+- [Default word size 7](results/2026-12-26-tair10-batch.json). The
+  individual and one-batch measurements preceded the memory patch. The
+  two-query run followed it. The latter used about 61% less sampled peak
+  RSS than the earlier unbounded run, and still exceeded the individual
+  baseline in both time and memory. This comparison cannot isolate
+  chunking from other memory changes or machine activity.
+- [Word size 16](results/2026-12-26-tair10-w16.json). This is a different,
+  lower-output workload, chosen to measure larger pools on the same DB.
+  Even on the identical ten inputs the site count fell from 16,028 to
+  22. Its speedups do not apply to the default sensitivity settings.
+  No full-genome measurement at word size 7 with 100 or 500 primers was
+  made here. The application defaults remain unchanged.
+- The synthetic continuous benchmark passed all 23 checks, including
+  repeated sequences with distinct names, per-query metadata and a
+  partial final batch. See the [40-pair regression](../docs/BATCH_PANEL.md)
+  for product comparisons, high-copy limitations, the historical duplicate
+  and the separate PrimerServer2 comparison.
+
+To reproduce each three-way run on the matching TAIR10 DB and FASTA,
+set `DB` and `GENOME` to their respective paths. The original default
+baseline can be revisited at revision `183cf0a` without the two new flags.
+
+```sh
+python3 benchmarks/real_genome_batch.py --db "$DB" --genome "$GENOME" \
+  --reference-label TAIR10 --threads 2 --counts 10 --word-size 7 --batch-size 2
+python3 benchmarks/real_genome_batch.py --db "$DB" --genome "$GENOME" \
+  --reference-label TAIR10 --threads 2 --counts 10,100,500 --word-size 16 --batch-size 10
+python3 benchmarks/continuous_benchmark.py
+```
+
 ## Reproduce
 
 ```bash
