@@ -119,7 +119,7 @@ _CSV_COLUMNS = [
     "gel_ladder", "gel_percent",
     "preferred_genotyping_mode", "aspcr_ref_score", "aspcr_alt_score",
     "tetra_arms_score", "tetra_arms_gel_scorable",
-    "size_compatible_refs",
+    "size_compatible_refs", "target_recovered_refs", "target_recovered_fraction",
 ]
 
 
@@ -169,6 +169,8 @@ def pairs_to_csv(pairs: List[dict]) -> str:
             _bool_str((((pair.get("aspcr") or {}).get("best_tetra") or {}).get(
                 "gel_scorable"))),
             conserved_text,
+            ";".join(pair.get("target_recovered_refs", [])),
+            (pair.get("conservation") or {}).get("target_recovered_fraction"),
         ])
     return buffer.getvalue()
 
@@ -474,7 +476,7 @@ Reverse: <span class="seq">{reverse}</span></p>
 {dcaps}
 <h4>Predicted parent-pair products</h4>{products}
 <p><b>References with a size-compatible product</b> {conserved}<br>
-Size alone cannot confirm the target locus.<br><b>Risk reasons:</b> {reasons}</p>
+Size alone cannot confirm the target locus.<br>{target_evidence}<b>Risk reasons:</b> {reasons}</p>
 </div>
 """.format(
         rank=rank,
@@ -495,6 +497,10 @@ Size alone cannot confirm the target locus.<br><b>Risk reasons:</b> {reasons}</p
         dcaps=_dcaps_html(pair),
         products=_products_table(pair),
         conserved=_esc(", ".join(str(value) for value in conserved)),
+        target_evidence="".join(
+            "%s: %s, %s<br>" % (_esc(label), _esc(row["target_status"]), _esc(row["gel_status"]))
+            for label, row in (pair.get("conservation") or {}).get("per_ref", {}).items()
+            if "target_status" in row),
         reasons=_esc(reasons),
     )
 

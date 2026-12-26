@@ -109,6 +109,7 @@ def reclassify_by_anchor(
     coordinate_tolerance: int = 0,
     size_tolerance: int = 0,
     expected_primer_mismatches: Optional[Mapping[str, int]] = None,
+    mapped_amplicon: Optional[Mapping] = None,
 ) -> Dict:
     allowed_mismatches = {
         name: max(0, int(value))
@@ -123,8 +124,17 @@ def reclassify_by_anchor(
 
     expected = None
     candidates = []
-    if template is not None and pair is not None:
-        expected = expected_amplicon_from_design(pair, template)
+    if (template is not None and pair is not None) or mapped_amplicon is not None:
+        if template is not None and pair is not None:
+            expected = expected_amplicon_from_design(pair, template)
+        else:
+            expected = dict(mapped_amplicon)
+            if (expected.get("orientation") not in ("F/R", "R/F")
+                    or not expected.get("subject")
+                    or not 1 <= expected.get("start", 0) <= expected.get("end", 0)):
+                raise ValueError("Invalid mapped amplicon coordinates or orientation")
+            expected["fwd_primer"], expected["rev_primer"] = expected["orientation"].split("/")
+            expected["size"] = expected["end"] - expected["start"] + 1
         reference_size = expected["size"]
         for amplicon in all_products:
             exact = (
@@ -295,10 +305,13 @@ def analyze_pair(pair, per_db: Sequence[Dict], design_db: str,
                  caps_info: Optional[Dict], gel_min_gap: int = 50,
                  dimer_params=None,
                  expected_primer_mismatches: Optional[Mapping[str, int]] = None,
-                 genomes_by_db: Optional[Mapping[str, object]] = None) -> Dict:
+                 genomes_by_db: Optional[Mapping[str, object]] = None,
+                 secondary_targets: Optional[Mapping[str, Dict]] = None) -> Dict:
     len_f, len_r = len(pair.forward), len(pair.reverse)
     design_res = next(
-        (result for result in per_db if result["db"] == design_db), per_db[0])
+        (result for result in per_db if result["db"] == design_db), None)
+    if design_res is None:
+        raise ValueError("Missing design reference")
     if template is not None:
         design_res = reclassify_by_anchor(
             design_res,
@@ -308,10 +321,17 @@ def analyze_pair(pair, per_db: Sequence[Dict], design_db: str,
             expected_primer_mismatches=expected_primer_mismatches,
         )
 
-    per_db_views = [
-        design_res if result["db"] == design_res["db"] else result
-        for result in per_db
-    ]
+    per_db_views = []
+    for result in per_db:
+        if result["db"] == design_db:
+            result = design_res
+        else:
+            mapped = (secondary_targets or {}).get(result["db"], {}).get("pair")
+            if mapped:
+                result = reclassify_by_anchor(
+                    result, mapped_amplicon=mapped, gel_min_gap=gel_min_gap,
+                    expected_primer_mismatches=expected_primer_mismatches)
+        per_db_views.append(result)
     overall_completeness = combine_search_completeness([
         view.get("search_completeness", SEARCH_COMPLETE) for view in per_db_views
     ])
@@ -388,7 +408,10 @@ def analyze_pair(pair, per_db: Sequence[Dict], design_db: str,
     variant_in_primer_3prime = any(
         site.in_3prime_5bp for site in site_variants)
 
-    conservation = conservation_from_per_db(per_db_views, pair.product_size)
+    conservation = conservation_from_per_db(
+        per_db_views, pair.product_size, gel_min_gap=gel_min_gap)
+    for view, evidence in zip(per_db_products, conservation["per_ref"].values()):
+        view["target_evidence"] = evidence
 
     from . import dimers as dimer_module
     dimer = (
@@ -420,6 +443,7 @@ def analyze_pair(pair, per_db: Sequence[Dict], design_db: str,
         gc_f=pair.gc_f,
         gc_r=pair.gc_r,
         gel_distinguishable=design_res.get("gel_distinguishable", True),
+        target_recovered_fraction=conservation["target_recovered_fraction"],
         conserved_fraction=(
             conservation["n_conserved"] / conservation["n_refs"]
             if conservation["n_refs"] else None
@@ -506,6 +530,7 @@ def analyze_pair(pair, per_db: Sequence[Dict], design_db: str,
         "amplicon_variants": amplicon_variant_dicts,
         "amplicon_snps": amplicon_variant_dicts,
         "conserved_refs": conservation["conserved_in"],
+        "target_recovered_refs": conservation["target_recovered_refs"],
         "conservation": conservation,
         "caps_enzyme": (caps_info or {}).get("best_enzyme"),
         "marker_type": (caps_info or {}).get("best_marker_type"),
@@ -700,6 +725,7 @@ def run_assay(
     aspcr_tetra_candidates: int = 6,
     aspcr_pairs_to_screen: int = 2,
     vcf_path: Optional[str] = None,
+    secondary_targets_by_pair: Optional[Mapping[int, Mapping[str, Dict]]] = None,
 ) -> Dict:
     template = extract_template(genome, region, flank=flank)
     if vcf_path:
@@ -740,6 +766,7 @@ def run_assay(
     gel_min_gap = specificity.gel_min_gap_bp
     pair_dicts: List[Dict] = []
     for pair_index, pair in enumerate(result.pairs):
+        secondary_targets = secondary_targets_by_pair.get(pair.index) if secondary_targets_by_pair else None
         caps_info = None
         aspcr_info = None
         if caps_snp is not None and snp_local is not None and local_alt_base is not None:
@@ -768,6 +795,7 @@ def run_assay(
                     size_tolerance=10,
                     template=template,
                     design_db=design_db,
+                    secondary_targets=secondary_targets,
                     dimer_params=dimer_params,
                 )
             else:
@@ -830,6 +858,7 @@ def run_assay(
             gel_min_gap=gel_min_gap,
             dimer_params=dimer_params,
             genomes_by_db=associated_genomes,
+            secondary_targets=secondary_targets,
         )
         pair_summary["aspcr"] = aspcr_info
         pair_summary["preferred_genotyping_mode"] = _preferred_genotyping_mode(

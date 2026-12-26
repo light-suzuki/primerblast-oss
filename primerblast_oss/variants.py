@@ -151,20 +151,47 @@ def reference_labels(databases: Sequence[str]) -> List[str]:
 
 
 def conservation_from_per_db(per_db: Sequence[Dict], designed_size: int,
-                             tol: int = 15) -> Dict:
+                             tol: int = 15, *, gel_min_gap: int = 50) -> Dict:
     """Legacy conservation keys describe size matches, including off-targets."""
     conserved: List[str] = []
+    recovered: List[str] = []
     details: Dict[str, Dict] = {}
     labels = reference_labels([result["db"] for result in per_db])
     for db, result in zip(labels, per_db):
         products = list(result.get("on_target", [])) + list(result.get("off_target", []))
-        hit = None
-        for amplicon in products:
-            proper = {amplicon.fwd_primer, amplicon.rev_primer} == {"F", "R"}
-            if proper and abs(amplicon.size - designed_size) <= tol:
-                hit = amplicon
-                break
+        compatible = [p for p in products if p.orientation in ("F/R", "R/F")
+                      and abs(p.size - designed_size) <= tol]
+        hit = compatible[0] if compatible else None
+        expected = result.get("expected_amplicon") or {}
+        anchored = (expected.get("orientation") in ("F/R", "R/F")
+                    and all(expected.get(k) for k in ("subject", "start", "end")))
+        matches = [p for p in products if anchored and all(
+            getattr(p, k) == expected[k] for k in ("subject", "start", "end", "orientation"))
+            and p.size == expected.get("size", expected["end"] - expected["start"] + 1)]
+        # Respect the exact anchor classifier's mismatch / ambiguity veto.
+        verified = (len(matches) == 1 and result.get("intended_status", "unique") == "unique")
+        if verified:
+            recovered.append(db)
+        extras = [p for p in products if not verified or p is not matches[0]]
+        complete = (result.get("search_complete") is not False
+                    and result.get("search_completeness", "complete") == "complete")
+        gel = "indeterminate"
+        if verified and complete:
+            if not extras:
+                gel = "gel_clean"
+            elif any(abs(p.size - matches[0].size) < max(1, gel_min_gap) for p in extras):
+                gel = "gel_ambiguous"
+            else:
+                gel = "gel_resolvable"
         details[db] = {
+            "target_recovered": verified,
+            "target_status": ("target_recovered" if verified else
+                              "target_unresolved" if not anchored or not complete else
+                              "target_ambiguous" if len(matches) > 1 else "target_missing_or_changed"),
+            "product_present": bool(products),
+            "off_locus_same_size_product": any(not verified or p is not matches[0] for p in compatible),
+            "additional_offtargets": bool(extras) if anchored else None,
+            "gel_status": gel,
             "size_compatible": hit is not None,
             "conserved": hit is not None,
             "size": hit.size if hit else None,
@@ -175,6 +202,8 @@ def conservation_from_per_db(per_db: Sequence[Dict], designed_size: int,
             conserved.append(db)
     return {
         "basis": "product_size_only",
+        "target_recovered_refs": recovered,
+        "target_recovered_fraction": len(recovered) / len(per_db) if per_db else None,
         "size_compatible_refs": list(conserved),
         "conserved_in": conserved,
         "n_conserved": len(conserved),

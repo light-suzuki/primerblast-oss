@@ -1,6 +1,7 @@
 """Allele-specific PCR / ARMS and tetra-primer ARMS design helpers."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from .genome import revcomp
@@ -441,7 +442,96 @@ def _amplicon_dict(amplicon) -> Dict:
         "orientation": amplicon.orientation,
         "fwd_mismatch": amplicon.fwd_mismatch,
         "rev_mismatch": amplicon.rev_mismatch,
+        "fwd_end3": amplicon.fwd_end3,
+        "rev_end3": amplicon.rev_end3,
     }
+
+
+def _reaction_anchors(name, expected, mapping):
+    """Bind roles to caller-supplied ortholog coordinates, never to sizes."""
+    roles = ("control", "ref", "alt") if name == "tetra_arms" else (name.split("_")[-1],)
+    if len(expected) != len(roles):
+        return {}, None
+    design = dict(zip(roles, expected))
+    if mapping is None:
+        return design, "AA"
+    genotype = mapping.get("genotype")
+    anchors = mapping.get(name) or {}
+    if genotype not in ("AA", "AB", "BB") or not all(anchors.get(r) for r in roles):
+        return {}, None
+    outer_sites = {}
+    for role, original in design.items():
+        anchor = anchors[role]
+        if (not anchor.get("subject") or not 1 <= anchor.get("start", 0) <= anchor.get("end", 0)
+                or sorted(anchor.get("orientation", "").split("/"))
+                != sorted(original["orientation"].split("/"))):
+            raise ValueError("Invalid %s anchor for %s" % (name, role))
+        # Each shared outer primer must have one consistent genomic footprint.
+        for primer, edge in zip(anchor["orientation"].split("/"), ("start", "end")):
+            if primer in ("outer_F", "outer_R"):
+                site = (anchor["subject"], edge, anchor[edge])
+                if outer_sites.setdefault(primer, site) != site:
+                    raise ValueError("Inconsistent shared outer-primer anchor")
+    return {r: anchors[r] for r in roles}, genotype
+
+
+def _reaction_evidence(view, anchors, genotype, genome, primers):
+    from .amplicon_digest import reconstruct_pcr_product
+    from .gel import _log_gap
+
+    complete = view["search_complete"] is True and view["search_completeness"] == "complete"
+    target = ("search_indeterminate" if not complete else
+              "target_unresolved_but_screened" if not anchors else
+              "target_missing_or_changed" if not view["required_product_observed"]
+              or not view["unique_intended_products"] else "target_verified")
+    view.update(target_status=target, genotype=genotype, expected_anchors=anchors,
+                expected_absence=not view["required_roles"] if anchors else None,
+                sequence_specific_clean=None, gel_verdict="indeterminate",
+                reconstruction_complete=None, gel_pattern=None)
+    if target != "target_verified":
+        return
+
+    view["sequence_specific_clean"] = not view["unexpected_products"]
+    if genome is None:
+        return
+    with genome.read_session() if hasattr(genome, "read_session") else nullcontext():
+        for product in view["products"]:
+            sequence, error = reconstruct_pcr_product(genome, product, primers)
+            if error:
+                product["reconstruction_error"] = error.split(":")[0]
+                view["reconstruction_complete"] = False
+                return
+            product["reconstructed_size"] = len(sequence)
+    view["reconstruction_complete"] = True
+    if not view["thermo_status"].startswith("evaluated_") or not view["thermo_evaluated"]:
+        return
+
+    sizes = {r: a["end"] - a["start"] + 1 for r, a in anchors.items()}
+    for product in view["intended_products"]:
+        sizes[product["expected_role"]] = product["reconstructed_size"]
+    background = [p["reconstructed_size"] for p in view["unexpected_products"]]
+    if "control" in sizes:
+        pattern = genotype_pattern_discrimination(
+            [sizes["control"], sizes["ref"]], [sizes["control"], sizes["alt"]],
+            background_sizes=background)
+        diagnostics = [sizes["ref"], sizes["alt"]]
+    else:
+        # A classical reaction detects one allele. Its complementary reaction
+        # is a different tube, with its own common primer and background.
+        diagnostics = list(sizes.values())
+        carriers = ("AA", "AB") if "ref" in sizes else ("AB", "BB")
+        pattern = {"lanes": {g: sorted(set(background + (diagnostics if g in carriers else [])))
+                             for g in ("AA", "AB", "BB")},
+                   "background_sizes": background, "min_required_log10_gap": 0.04,
+                   "distinguishable": True}
+    pattern["comigrating_background"] = [
+        b for b in background if any(_log_gap(b, d) < pattern["min_required_log10_gap"]
+                                    for d in diagnostics)]
+    pattern["distinguishable"] = pattern["distinguishable"] and not pattern["comigrating_background"]
+    view["gel_pattern"] = pattern
+    view["gel_verdict"] = ("gel_ambiguous" if not pattern["distinguishable"] else
+                           "gel_scorable_with_separated_offtargets" if background else
+                           "specific_clean")
 
 
 def _screen_primer_pool(
@@ -459,6 +549,8 @@ def _screen_primer_pool(
     design_db: Optional[str] = None,
     required_orientation: Optional[str] = None,
     dimer_params=None,
+    reaction: Optional[str] = None,
+    secondary_targets=None,
 ) -> Dict:
     from .pipeline import resolve_genome_for_database, thermo_metadata
     from .specificity import SpecParams, in_silico_pcr
@@ -502,17 +594,30 @@ def _screen_primer_pool(
                    for size in expected_sizes)
         ]
         anchored = bool(expected_products) and database == design_db
-        intended = [
-            product for product in products
-            if anchored and any(
-                all(product[key] == expected[key]
-                    for key in ("subject", "start", "end", "orientation"))
-                for expected in expected_products)
-        ]
-        unexpected = ([product for product in products if product not in intended]
-                      if anchored else [])
+        expected_here = expected_products
+        if reaction:
+            mapping = None if database == design_db else ((secondary_targets or {}).get(database) or {})
+            anchors, genotype = _reaction_anchors(reaction, expected_products, mapping)
+            anchored = bool(anchors)
+            required = set(anchors) & {"AA": {"control", "ref"}, "BB": {"control", "alt"},
+                                      "AB": {"control", "ref", "alt"}}.get(genotype, set())
+            expected_here = [a for r, a in anchors.items() if r in required]
+        intended, unexpected = [], []
+        if anchored:
+            keys = ("subject", "start", "end", "orientation")
+            for product in products:
+                match = next((a for a in expected_here if all(
+                    product[k] == a[k] for k in keys)), None)
+                if match is None:
+                    unexpected.append(product)
+                else:
+                    if reaction:
+                        product["expected_role"] = next(r for r in required if anchors[r] is match)
+                    intended.append(product)
         required_observed = required_orientation is None or any(
             product["orientation"] == required_orientation for product in intended)
+        if reaction:
+            required_observed = anchored and {p["expected_role"] for p in intended} == required
         per_db.append({
             "db": database,
             "n_products": len(products),
@@ -531,7 +636,28 @@ def _screen_primer_pool(
             "completeness_recommendation": result.get(
                 "completeness_recommendation"),
             "thermo_status": result.get("thermo_status"),
+            "thermo_evaluated": result.get("thermo_evaluated"),
         })
+        if reaction:
+            per_db[-1]["required_roles"] = sorted(required)
+            _reaction_evidence(per_db[-1], anchors, genotype, genome, primers)
+    if reaction:
+        verdicts = {v["gel_verdict"] for v in per_db}
+        verdict = ("indeterminate" if design_db not in databases or "indeterminate" in verdicts
+                   else "gel_ambiguous" if "gel_ambiguous" in verdicts
+                   else "gel_scorable_with_separated_offtargets"
+                   if "gel_scorable_with_separated_offtargets" in verdicts else "specific_clean")
+        acceptable = verdict in ("specific_clean", "gel_scorable_with_separated_offtargets")
+    else:
+        # Compatibility for callers without an allele-specific reaction model.
+        acceptable = bool(per_db) and design_db in databases and all(
+            view["classification"] == "genomic_anchor"
+            and view["search_complete"] is True
+            and view["n_unexpected_products"] == 0
+            and view["required_product_observed"]
+            and view["unique_intended_products"]
+            for view in per_db)
+        verdict = None
     return {
         "status": "screened",
         "primer_structures": structure_summary,
@@ -542,13 +668,8 @@ def _screen_primer_pool(
         "max_unexpected_products": max(
             (view["n_unexpected_products"] for view in per_db
              if view["n_unexpected_products"] is not None), default=None),
-        "genome_screen_acceptable": bool(per_db) and all(
-            view["classification"] == "genomic_anchor"
-            and view["search_complete"] is True
-            and view["n_unexpected_products"] == 0
-            and view["required_product_observed"]
-            and view["unique_intended_products"]
-            for view in per_db),
+        "genome_screen_acceptable": acceptable,
+        "gel_verdict": verdict,
         "per_db": per_db,
     }
 
@@ -574,6 +695,7 @@ def screen_aspcr(
     template=None,
     design_db: Optional[str] = None,
     dimer_params=None,
+    secondary_targets=None,
 ) -> Dict:
     """BLAST-screen the best classical and tetra-ARMS primer sets."""
     output = dict(aspcr)
@@ -612,6 +734,8 @@ def screen_aspcr(
             expected_products=expected,
             design_db=design_db,
             required_orientation=expected[0]["orientation"] if expected and allele == "ref" else None,
+            reaction="classical_" + allele,
+            secondary_targets=secondary_targets,
             dimer_params=dimer_params,
         )
 
@@ -652,6 +776,8 @@ def screen_aspcr(
             expected_products=expected,
             design_db=design_db,
             required_orientation=expected[0]["orientation"] if expected else None,
+            reaction="tetra_arms",
+            secondary_targets=secondary_targets,
             dimer_params=dimer_params,
         )
 

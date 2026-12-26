@@ -374,6 +374,10 @@ def assay_to_text(result: Dict) -> str:
         output.append("    size-compatible product in %s/%s refs (locus unverified by size): %s" % (
             conservation.get("n_conserved"), conservation.get("n_refs"),
             ", ".join(pair.get("conserved_refs", []))))
+        for label, evidence in conservation.get("per_ref", {}).items():
+            if "target_status" in evidence:
+                output.append("    [%s] %s, %s" % (
+                    label, evidence["target_status"], evidence["gel_status"]))
         if pair.get("variant_in_primer"):
             suffix = " (3prime!)" if pair.get("variant_in_primer_3prime") else ""
             output.append("    variant under primer%s" % suffix)
@@ -473,6 +477,13 @@ def assay_to_text(result: Dict) -> str:
                         screen.get("max_unexpected_products"),
                         structures.get("status", "not_evaluated"),
                         structures.get("n_concerning")))
+                if screen.get("gel_verdict"):
+                    output.append("      predicted verdict: %s" % screen["gel_verdict"])
+                    views = screen.get("per_db", [])
+                    for label, view in zip(reference_labels([v["db"] for v in views]), views):
+                        output.append("      [%s] %s, %s, thermo=%s, reconstructed=%s" % (
+                            label, view["target_status"], view["gel_verdict"],
+                            view["thermo_status"], view["reconstruction_complete"]))
         products = pair.get("per_db_products", [])
         labels = reference_labels([item["db"] for item in products])
         for label, database in zip(labels, products):
