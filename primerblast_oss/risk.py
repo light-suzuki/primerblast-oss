@@ -31,6 +31,7 @@ def assess_risk(
     cross_dimer_dg: Optional[float] = None,
     intended_status: str = "unique",
     search_completeness: str = "complete",
+    target_recovered_fraction: Optional[float] = None,
 ) -> RiskAssessment:
     score = 100.0
     reasons: List[str] = []
@@ -89,7 +90,12 @@ def assess_risk(
 
     if not gel_distinguishable:
         reasons.append("off-target not resolvable from the intended band by size")
-    if conserved_fraction is not None and conserved_fraction < 1.0:
+    if target_recovered_fraction is not None:
+        if target_recovered_fraction < 1.0:
+            score -= 20.0 * (1.0 - target_recovered_fraction)
+            reasons.append("verified target recovery in %.0f%% of references (unresolved included in denominator)"
+                           % (target_recovered_fraction * 100.0))
+    elif conserved_fraction is not None and conserved_fraction < 1.0:
         score -= 20.0 * (1.0 - conserved_fraction)
         reasons.append("size-compatible product observed in %.0f%% of references" % (conserved_fraction * 100.0))
     if repeat_overlap:
@@ -136,5 +142,6 @@ def assess_risk(
             "gel_distinguishable": gel_distinguishable,
             "conserved_fraction": conserved_fraction,
             "size_compatible_fraction": conserved_fraction,
+            "target_recovered_fraction": target_recovered_fraction,
         },
     )

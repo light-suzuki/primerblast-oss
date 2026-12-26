@@ -458,11 +458,19 @@ compares **predicted product sizes**, runs an optional **CAPS/dCAPS** enzyme sca
 and assigns an experimenter **risk (low/medium/high)**. Outputs text, JSON,
 CSV, BED, an oligo **order table**, or a self-contained **HTML** report.
 
-The legacy `conserved_refs`, `conserved_fraction` and `conservation` fields describe
-product-size compatibility. A similarly sized off-target product can count toward
-this measure. Size alone cannot establish that the intended locus was recovered.
-The score calculation is unchanged. When reference names repeat, numbered labels
-follow database input order so each reference retains its own report entry.
+The legacy `conserved_refs`, `conserved_in`, `n_conserved`, `fully_conserved`
+and `conserved_fraction` fields describe size compatibility, including off-target
+F/R or R/F products. Saved reports retain that meaning. New assay risk scores use
+`conservation.target_recovered_fraction` (unique exact targets / all references,
+including unresolved references in the denominator). Historical scores can differ.
+Direct calls to `assess_risk` with only the legacy fraction keep the old calculation.
+Numbered labels distinguish repeated reference names in input order.
+
+`conservation.per_ref` separates target status, product presence, same-size
+off-locus or unverified products and additional off-targets (null if unmapped).
+For recovered targets with complete searches, the parent pair's configured
+minimum bp gap determines `gel_clean`, `gel_resolvable` or `gel_ambiguous`.
+Otherwise the gel status is indeterminate. These are undigested parent products.
 
 `conserved_refs` などの従来の項目は、標的外も含めた予測産物のサイズ一致を表します。
 この値だけでは標的座位の保存を確認できません。同名の参照がある場合は入力順の番号で区別します。
@@ -530,11 +538,56 @@ For the best ref-AS, alt-AS, and tetra-ARMS sets, the tool re-runs genome-wide
 in-silico PCR against the selected databases. The allele-discrimination score
   and genome off-target screen are reported separately.
 
-Automatic AS-PCR/tetra-ARMS preference requires an anchored, complete genome
-screen without unexpected products and an evaluated primer-structure check
-without concerns. Size alone does not establish an intended product. Other
-assemblies without mapped target anchors remain `unverified_size_only`, and
-unscreened or unresolved designs remain candidates rather than preferred modes.
+AS-PCR/tetra-ARMS screens report each database's `target_status`,
+`sequence_specific_clean`, `gel_pattern` and `gel_verdict`. Automatic preference
+requires a complete anchored screen, resolved site thermodynamics, reconstructed
+products and an evaluated primer-structure check without concerns. Both
+`specific_clean` and `gel_scorable_with_separated_offtargets` can qualify.
+`gel_ambiguous` and `indeterminate` cannot. An unmapped secondary stays
+`target_unresolved_but_screened` even when a size matches. The design reference
+must be present and its template determines the exact anchors.
+
+The model treats the design sequence as AA (reference). Classical reactions are
+evaluated separately. In a noncarrier, `expected_absence` means that no positive
+product is required for that reaction. It provides no evidence of positive
+amplification on the other allele. An unexpected allele product counts as
+background even at the intended locus. Tetra-ARMS requires the control and all
+alleles present in the stated genotype. The model overlays background products
+on AA, AB and BB using the shared 0.04 log10 size gap. Bands for alleles absent
+from that reference are projections from mapped spans. Predicted products use
+reconstructed lengths including primer ends. The verdict predicts band
+separation, without establishing experimental allele discrimination.
+
+#### Explicit secondary targets (Python API)
+
+Pass `secondary_targets_by_pair={pair.index: targets}` to `run_assay`, or
+`secondary_targets=targets` to `analyze_pair` or `screen_aspcr`. Key `targets`
+by full database identifier, using the original zero-based Primer3 pair index
+before ranking. The caller supplies target correspondence. There is no automatic
+liftover. The following synthetic example shows one entry.
+
+```python
+def span(start, end, orientation):
+    return dict(subject="synthetic", start=start, end=end, orientation=orientation)
+
+targets = {"secondary": {
+    "pair": span(101, 600, "F/R"),
+    "genotype": "BB",
+    "classical_ref": {"ref": span(381, 600, "ref_AS/common_R")},
+    "classical_alt": {"alt": span(381, 600, "alt_AS/common_R")},
+    "tetra_arms": {
+        "control": span(101, 600, "outer_F/outer_R"),
+        "ref": span(381, 600, "ref_inner_F/outer_R"),
+        "alt": span(101, 430, "outer_F/alt_inner_R"),
+    },
+}}
+```
+
+Coordinates are 1-based inclusive, with primer names ordered by genomic left
+and right. Supply the matching roles for the screened candidate, including
+projected allele spans. Each set is independent. Missing roles or a missing
+AA/AB/BB genotype leave that allele screen unresolved. Genome associations
+(`genomes_by_db`) are separate from target mappings.
 
 **Important:** a 3'-terminal mismatch does not guarantee complete allele
 rejection. ARMS designs commonly add a deliberate near-3' mismatch to increase
