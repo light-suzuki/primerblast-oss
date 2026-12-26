@@ -699,8 +699,14 @@ def run_assay(
     aspcr_candidates_per_allele: int = 4,
     aspcr_tetra_candidates: int = 6,
     aspcr_pairs_to_screen: int = 2,
+    vcf_path: Optional[str] = None,
 ) -> Dict:
     template = extract_template(genome, region, flank=flank)
+    if vcf_path:
+        from .vcf import iter_vcf
+        if variants is not None:
+            raise ValueError("Specify either variants or vcf_path")
+        variants = list(iter_vcf(vcf_path, (region.chrom, template.ext_start, template.ext_end)))
     design_db = databases[0]
     associated_genomes = dict(genomes_by_db or {})
     associated_genomes.setdefault(design_db, genome)
