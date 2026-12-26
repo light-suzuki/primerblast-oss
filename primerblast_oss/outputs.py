@@ -119,6 +119,7 @@ _CSV_COLUMNS = [
     "gel_ladder", "gel_percent",
     "preferred_genotyping_mode", "aspcr_ref_score", "aspcr_alt_score",
     "tetra_arms_score", "tetra_arms_gel_scorable",
+    "size_compatible_refs",
 ]
 
 
@@ -167,6 +168,7 @@ def pairs_to_csv(pairs: List[dict]) -> str:
             _num((((pair.get("aspcr") or {}).get("best_tetra") or {}).get("score"))),
             _bool_str((((pair.get("aspcr") or {}).get("best_tetra") or {}).get(
                 "gel_scorable"))),
+            conserved_text,
         ])
     return buffer.getvalue()
 
@@ -471,7 +473,8 @@ Reverse: <span class="seq">{reverse}</span></p>
 <p>Specificity: {specificity}; search: {search}; off-targets: {off}</p>
 {dcaps}
 <h4>Predicted parent-pair products</h4>{products}
-<p><b>Conserved in:</b> {conserved}<br><b>Risk reasons:</b> {reasons}</p>
+<p><b>References with a size-compatible product</b> {conserved}<br>
+Size alone cannot confirm the target locus.<br><b>Risk reasons:</b> {reasons}</p>
 </div>
 """.format(
         rank=rank,
