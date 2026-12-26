@@ -2,15 +2,16 @@
 
 VCF positions are 1-based; a record's span is [POS, POS+len(REF)-1] on the
 reference (this module keeps that 1-based inclusive convention). Only the
-standard library is used, and both plain and gzip-compressed (`.vcf.gz`)
-files are supported (detected by extension).
+standard library is needed for plain and gzip-compressed (`.vcf.gz`)
+files. Optional pysam enables indexed BGZF queries.
 """
 from __future__ import annotations
 
 import gzip
 import io
 from dataclasses import dataclass, field
-from typing import List, Optional, Sequence
+from pathlib import Path
+from typing import Iterable, Iterator, List, Optional, Tuple
 
 
 def _open_text(path: str) -> io.TextIOBase:
@@ -43,54 +44,78 @@ class Variant:
         return self.pos + len(self.ref) - 1
 
 
-def parse_vcf(path: str) -> List[Variant]:
-    """Parse a VCF file (plain or `.gz`) into a list of :class:`Variant`.
+Window = Tuple[str, int, int]
+
+
+def _lines(path: str, region: Optional[Window]) -> Iterator[str]:
+    if region is not None and path.endswith(".gz"):
+        chrom, start, end = region
+        source = Path(path)
+        for suffix in (".csi", ".tbi"):
+            index = Path(path + suffix)
+            if not index.is_file() or not source.is_file():
+                continue
+            if index.stat().st_mtime_ns < source.stat().st_mtime_ns:
+                continue
+            try:
+                import pysam
+                reader = pysam.TabixFile(str(source.resolve()), index=str(index.resolve()))
+            except (ImportError, OSError, ValueError):
+                continue
+            with reader:
+                if chrom not in reader.contigs:
+                    return
+                try:
+                    rows = reader.fetch(chrom, start - 1, end)
+                except (ValueError, OverflowError):
+                    continue
+                # A mid-stream read failure must propagate, never replay rows.
+                yield from rows
+                return
+    with _open_text(path) as fh:
+        yield from fh
+
+
+def iter_vcf(path: str, region: Optional[Window] = None) -> Iterator[Variant]:
+    """Stream records, optionally overlapping (chrom, start, end), 1-based inclusive.
 
     `##` meta lines and the `#CHROM` header line are skipped. Each data
     record's first 8 columns (CHROM POS ID REF ALT QUAL FILTER INFO) are
     read; ALT is split on ',' and '.' QUAL becomes None.
     """
-    variants: List[Variant] = []
-    with _open_text(path) as fh:
-        for line in fh:
-            if not line or line.startswith("#"):
-                continue  # covers both '##...' meta and '#CHROM' header
-            line = line.rstrip("\n").rstrip("\r")
-            if not line:
-                continue
-            cols = line.split("\t")
-            if len(cols) < 8:
-                continue
-            try:
-                pos = int(cols[1])
-            except ValueError:
-                continue
-            qual_raw = cols[5]
-            qual: Optional[float]
-            if qual_raw in (".", ""):
-                qual = None
-            else:
-                try:
-                    qual = float(qual_raw)
-                except ValueError:
-                    qual = None
-            alt = [a for a in cols[4].split(",") if a] if cols[4] != "." else []
-            variants.append(
-                Variant(
-                    chrom=cols[0],
-                    pos=pos,
-                    id=cols[2],
-                    ref=cols[3],
-                    alt=alt,
-                    qual=qual,
-                    info=cols[7],
-                )
-            )
-    return variants
+    if region is not None:
+        chrom, start, end = region
+        if start < 1 or end < start:
+            raise ValueError("Expected 1 <= start <= end")
+    for line in _lines(str(path), region):
+        if line.startswith("#"):
+            continue
+        cols = line.rstrip("\n").rstrip("\r").split("\t", 8)
+        if len(cols) < 8 or (region is not None and cols[0] != chrom):
+            continue
+        try:
+            pos = int(cols[1])
+        except ValueError:
+            continue
+        # Even indexed hits may span INFO/END beyond the REF span.
+        if region is not None and (pos > end or pos + len(cols[3]) - 1 < start):
+            continue
+        try:
+            qual = float(cols[5])
+        except ValueError:
+            qual = None
+        alt = [a for a in cols[4].split(",") if a] if cols[4] != "." else []
+        yield Variant(chrom=cols[0], pos=pos, id=cols[2], ref=cols[3],
+                      alt=alt, qual=qual, info=cols[7])
+
+
+def parse_vcf(path: str) -> List[Variant]:
+    """Return all records as a list for compatibility with small-file callers."""
+    return list(iter_vcf(path))
 
 
 def variants_in(
-    variants: Sequence[Variant], chrom: str, start: int, end: int
+    variants: Iterable[Variant], chrom: str, start: int, end: int
 ) -> List[Variant]:
     """Return variants on `chrom` whose span [pos, end] overlaps the
     1-based inclusive window [start, end]."""
@@ -105,7 +130,6 @@ def variants_in(
 
 
 if __name__ == "__main__":
-    import os
     import tempfile
 
     # The on-disk VCF is empty, so exercise the parser on a synthetic file.
@@ -122,11 +146,10 @@ if __name__ == "__main__":
             "chr2\t100\trs5\tA\tT\t50\tPASS\tDP=20",
         ]
     )
-    tmp = os.path.join(tempfile.gettempdir(), "primerblast_oss_demo.vcf")
-    with open(tmp, "w") as fh:
-        fh.write(sample + "\n")
-
-    variants = parse_vcf(tmp)
+    with tempfile.TemporaryDirectory() as folder:
+        tmp = Path(folder) / "demo.vcf"
+        tmp.write_text(sample + "\n", encoding="utf-8")
+        variants = parse_vcf(str(tmp))
     print(f"parsed {len(variants)} variants")
     for v in variants:
         print(f"  {v.chrom}:{v.pos} {v.ref}>{','.join(v.alt)} "
@@ -136,4 +159,3 @@ if __name__ == "__main__":
     print("variants_in chr1:150-205:")
     for v in window:
         print(f"  {v.chrom}:{v.pos} {v.id}")
-    os.remove(tmp)

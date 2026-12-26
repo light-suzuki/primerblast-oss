@@ -10,6 +10,8 @@ guide, not a claim that the acceptance criteria have been completed.
 | Experimental work / 実験待ち | [#33: prospective wet-PCR panel](https://github.com/light-suzuki/primerblast-oss/issues/33) | Freeze predictions before measuring PCR bands, failures and protocol metadata | Requires assessed laboratory assays; synthetic or literature-sequence comparisons cannot close it |
 | After #33 / 実験結果が集まってから | [#35: rank/risk calibration](https://github.com/light-suzuki/primerblast-oss/issues/35) | Evaluate existing score classes against independent outcomes; use hold-out/fresh assays for revised thresholds | Do not fit thresholds to the tool's own predictions or present heuristic classes as calibrated probabilities |
 
+For #46, see the [VCF reader and synthetic measurements](../benchmarks/VCF_IO.md).
+
 The nine unadjudicated TAIR10/PrimerServer2 disagreements remain a correctness
 follow-up for #34. [Benchmark sections 11–12](../benchmarks/RESULTS.md)
 distinguish that comparison, synthetic regressions and the reported literature

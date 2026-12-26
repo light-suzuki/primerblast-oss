@@ -766,13 +766,6 @@ def _cmd_sequence(arguments) -> int:
     return 0
 
 
-def _load_variants(vcf_path):
-    if not vcf_path:
-        return []
-    from .vcf import parse_vcf
-    return parse_vcf(vcf_path)
-
-
 def _render_assay(result, output_format: str, provenance=None) -> str:
     pairs = result.get("pairs", [])
     if output_format == "json":
@@ -842,7 +835,6 @@ def _cmd_assay(arguments) -> int:
         num_return=arguments.num_return,
     )
     specificity = _spec_from_args(arguments)
-    variants = _load_variants(arguments.vcf)
     genomes_by_db, thermo_params, thermo_gate = _thermo_setup(
         arguments, design_genome=design_genome)
     dimer_params = _dimer_params_from_args(arguments)
@@ -871,7 +863,7 @@ def _cmd_assay(arguments) -> int:
         flank=arguments.flank,
         design_params=design,
         spec_params=specificity,
-        variants=variants,
+        vcf_path=arguments.vcf,
         caps_snp=caps_snp,
         primer3_bin=arguments.primer3_bin,
         blastn_bin=arguments.blastn_bin,

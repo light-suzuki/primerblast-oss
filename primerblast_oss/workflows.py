@@ -315,7 +315,6 @@ def _run_assay(p: Dict) -> Dict:
     from .regions import resolve_gene, resolve_interval, resolve_snp
     from .assay import run_assay
     from .provenance import make_manifest
-    from .vcf import parse_vcf
 
     genome_path = _f(p, "genome", None)
     if not genome_path:
@@ -346,10 +345,9 @@ def _run_assay(p: Dict) -> Dict:
 
     dp = _design_params(p)
     sp = _spec_params(p)
-    variants = parse_vcf(p["vcf"]) if _f(p, "vcf", None) else []
     associated_genomes = _associated_genomes(p, genome)
     result = run_assay(region, genome, dbs, flank=flank, design_params=dp,
-                       spec_params=sp, variants=variants, caps_snp=caps_snp,
+                       spec_params=sp, vcf_path=_f(p, "vcf", None), caps_snp=caps_snp,
                        genomes_by_db=associated_genomes,
                        gel_ladder=_f(p, "gel_ladder", "auto"),
                        custom_ladder_bands=[int(v) for v in str(_f(p, "ladder_bands", "")).split(",") if v.strip()],
