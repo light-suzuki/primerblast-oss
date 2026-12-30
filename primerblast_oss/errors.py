@@ -32,6 +32,22 @@ class MalformedInputError(PrimerblastError):
     """Input sequences, coordinates, or options are malformed."""
 
 
+class CudaRealignError(PrimerblastError):
+    """Fatal across a batch, even when other per-target errors are recoverable."""
+
+
+class CudaInputError(CudaRealignError, MalformedInputError):
+    """Invalid CUDA settings, reference association or alignment input."""
+
+
+class CudaToolMissingError(CudaRealignError, ToolMissingError):
+    """The requested GPUBLAST executable could not be found."""
+
+
+class CudaExecutionError(CudaRealignError, BlastError):
+    """The CUDA process failed or returned invalid alignments."""
+
+
 class SearchIncompleteError(PrimerblastError):
     """Search evidence is incomplete (truncated or unparseable), so a
     definitive specificity statement is not possible."""

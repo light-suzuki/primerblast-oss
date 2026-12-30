@@ -346,7 +346,7 @@ def assay_to_text(result: Dict) -> str:
         "primerblast-oss (assay)  |  %s  %s:%s-%s (%s) [%s]" % (
             target["name"], target["chrom"], target["start"], target["end"],
             target["strand"], target["source"]),
-        "template %s bp  |  references: %s" % (
+        "template %s bp  |  references (design reference first): %s" % (
             result["template_len"], ", ".join(reference_labels(result["databases"]))),
         "primer pairs: %s" % result["n_pairs"],
         "=" * 72,
@@ -357,18 +357,18 @@ def assay_to_text(result: Dict) -> str:
             "[%s] risk %s (score %s)  product %s bp" % (
                 index, pair["risk"].upper(), pair.get("risk_score"),
                 pair["product_size"]),
-            "    specificity: %s; search %s" % (
-                pair.get("specificity_status"),
-                pair.get("search_completeness", "complete")),
+            "    all references | specificity: %s; search %s" % (
+                pair.get("specificity_status_all_db") or "not reported",
+                pair.get("search_completeness") or "not reported"),
+            "    design reference | specificity: %s; off-target %s (F/R %s, F/F %s, R/R %s)" % (
+                pair.get("specificity_status"), pair["n_off_target"], pair["n_fr_offtarget"],
+                pair["n_ff"], pair["n_rr"]),
             "    F 5'-%s-3'  Tm %s GC %s%%  @ %s-%s" % (
                 pair["forward"], pair["tm_f"], pair["gc_f"],
                 pair["forward_pos"][0], pair["forward_pos"][1]),
             "    R 5'-%s-3'  Tm %s GC %s%%  @ %s-%s" % (
                 pair["reverse"], pair["tm_r"], pair["gc_r"],
                 pair["reverse_pos"][0], pair["reverse_pos"][1]),
-            "    off-target %s (F/R %s, F/F %s, R/R %s)" % (
-                pair["n_off_target"], pair["n_fr_offtarget"],
-                pair["n_ff"], pair["n_rr"]),
         ])
         conservation = pair.get("conservation", {})
         output.append("    size-compatible product in %s/%s refs (locus unverified by size): %s" % (
@@ -487,6 +487,9 @@ def assay_to_text(result: Dict) -> str:
         products = pair.get("per_db_products", [])
         labels = reference_labels([item["db"] for item in products])
         for label, database in zip(labels, products):
+            output.append("    [%s] specificity: %s; search %s; off-target %s" % (
+                label, database.get("specificity_status"), database.get("search_completeness"),
+                database.get("n_off_target")))
             output.append("    [%s] %s" % (label, _thermo_line(database)))
             if database.get("search_completeness") != "complete":
                 output.append("    warning [%s]: search %s; %s" % (

@@ -391,8 +391,8 @@ def _risk_badge(risk: Any) -> str:
 
 def _summary_table(pairs: List[dict]) -> str:
     columns = [
-        "Rank", "Name", "Marker", "Risk", "Product", "Specificity",
-        "Search", "Off-targets",
+        "Rank", "Name", "Marker", "Risk", "Product", "Specificity (all references)",
+        "Search (all references)", "Specificity (design reference)", "Off-targets (design reference)",
     ]
     rows = []
     for index, pair in enumerate(pairs, 1):
@@ -403,15 +403,16 @@ def _summary_table(pairs: List[dict]) -> str:
             "%s %s" % (orderable["marker_type"], orderable["enzyme"] or ""),
             _risk_badge(pair.get("risk")),
             orderable.get("product_size"),
-            pair.get("specificity_status"),
+            _get(pair, "specificity_status_all_db", "not reported"),
             pair.get("search_completeness"),
+            pair.get("specificity_status"),
             pair.get("n_off_target"),
         ])
     header = "".join("<th>%s</th>" % _esc(column) for column in columns)
     body = "".join(
         "<tr>%s</tr>" % "".join("<td>%s</td>" % cell for cell in [
             _esc(row[0]), _esc(row[1]), _esc(row[2]), row[3],
-            _esc(row[4]), _esc(row[5]), _esc(row[6]), _esc(row[7]),
+            *(_esc(value) for value in row[4:]),
         ])
         for row in rows
     )
@@ -462,6 +463,21 @@ Engineered template changes: <code>{changes}</code></div>
     )
 
 
+def _reference_table(pair: dict) -> str:
+    views = pair.get("per_db_products") or []
+    if not views:
+        return ""
+    from .variants import reference_labels
+    labels = reference_labels([view["db"] for view in views])
+    rows = []
+    for label, view in zip(labels, views):
+        cells = [label, view.get("specificity_status"), view.get("search_completeness"),
+                 view.get("n_off_target")]
+        rows.append("<tr>%s</tr>" % "".join("<td>%s</td>" % _esc(value) for value in cells))
+    return ("<table><thead><tr><th>Reference</th><th>Specificity</th><th>Search</th>"
+            "<th>Off-targets</th></tr></thead><tbody>%s</tbody></table>" % "".join(rows))
+
+
 def _pair_detail(pair: dict, rank: int) -> str:
     orderable = _orderable_pair(pair)
     conserved = pair.get("conserved_refs", [])
@@ -472,9 +488,11 @@ def _pair_detail(pair: dict, rank: int) -> str:
 <p>Forward: <span class="seq">{forward}</span><br>
 Reverse: <span class="seq">{reverse}</span></p>
 <p>Product {product} bp; Tm {tmf}/{tmr} °C; GC {gcf}/{gcr}%</p>
-<p>Specificity: {specificity}; search: {search}; off-targets: {off}</p>
+<p>All references: specificity: {overall}; search: {search}<br>
+Design reference: specificity: {specificity}; off-targets: {off}</p>
+{references}
 {dcaps}
-<h4>Predicted parent-pair products</h4>{products}
+<h4>Predicted parent-pair products (design reference)</h4>{products}
 <p><b>References with a size-compatible product</b> {conserved}<br>
 Size alone cannot confirm the target locus.<br>{target_evidence}<b>Risk reasons:</b> {reasons}</p>
 </div>
@@ -491,7 +509,9 @@ Size alone cannot confirm the target locus.<br>{target_evidence}<b>Risk reasons:
         tmr=_esc(_num(orderable["tm_r"])),
         gcf=_esc(_num(orderable["gc_f"])),
         gcr=_esc(_num(orderable["gc_r"])),
+        overall=_esc(_get(pair, "specificity_status_all_db", "not reported")),
         specificity=_esc(pair.get("specificity_status")),
+        references=_reference_table(pair),
         search=_esc(pair.get("search_completeness")),
         off=_esc(pair.get("n_off_target")),
         dcaps=_dcaps_html(pair),
@@ -510,6 +530,9 @@ def html_report(context: dict) -> str:
     template = _esc(_get(context, "template", ""))
     generated = _esc(_get(context, "generated", ""))
     databases = context.get("databases", []) or []
+    if databases:
+        from .variants import reference_labels
+        databases = reference_labels(databases)
     pairs = list(context.get("pairs", []) or [])
     provenance = {
         "params": context.get("params", {}),
@@ -520,7 +543,7 @@ def html_report(context: dict) -> str:
     return """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title>
 <style>{css}</style></head><body><h1>{title}</h1>
-<p class="meta"><b>Template:</b> {template}<br><b>Databases:</b> {databases}<br>
+<p class="meta"><b>Template:</b> {template}<br><b>Databases (design reference first):</b> {databases}<br>
 <b>Generated:</b> {generated}</p><h2>Summary</h2>{summary}
 <h2>Primer pair details</h2>{details}<h2>Provenance</h2><pre>{provenance}</pre>
 </body></html>""".format(

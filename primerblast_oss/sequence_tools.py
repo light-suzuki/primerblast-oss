@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 from .annotations import template_annotations
+from .tools import _blast_db_arg
 
 
 def dna_input(text):
@@ -41,7 +42,7 @@ def nucleotide_search(records, databases, *, task="blastn", evalue=10.0,
         query = Path(folder) / "query.fa"
         query.write_text("".join(fasta_record(q["id"], q["sequence"]) for q in queries), encoding="utf-8")
         for database in databases:
-            command = [exe, "-query", str(query), "-db", database, "-task", task,
+            command = [exe, "-query", str(query), "-db", _blast_db_arg(database), "-task", task,
                        "-strand", "both", "-evalue", str(evalue), "-max_target_seqs", str(max_target_seqs),
                        "-num_threads", str(num_threads), "-outfmt", "6 " + columns]
             process = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -75,7 +76,7 @@ def product_sequence(product, database, genome=None, annotation=None):
             exe = shutil.which("blastdbcmd")
             if not exe:
                 raise RuntimeError("Supply the matching genome FASTA (.fai) or install blastdbcmd.")
-            proc = subprocess.run([exe, "-db", database, "-entry", product["subject"],
+            proc = subprocess.run([exe, "-db", _blast_db_arg(database), "-entry", product["subject"],
                                    "-range", "%s-%s" % (product["start"], product["end"]),
                                    "-strand", "plus", "-outfmt", "%s"],
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)

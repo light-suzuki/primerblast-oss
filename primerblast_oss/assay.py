@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Dict, List, Mapping, Optional, Sequence
 
 from .design import DesignParams
+from .errors import CudaRealignError
 from .specificity import (
     SEARCH_COMPLETE,
     SpecParams,
@@ -965,6 +966,8 @@ def run_batch(regions: Sequence[GenomicRegion], genome: Genome,
     for region in regions:
         try:
             output.append(run_assay(region, genome, databases, **kwargs))
+        except CudaRealignError:
+            raise
         except Exception as error:  # noqa: BLE001
             output.append({
                 "target": {
@@ -998,6 +1001,8 @@ def design_qtl_markers(interval: GenomicRegion, genome: Genome,
         )
         try:
             result = run_assay(region, genome, databases, flank=0, **kwargs)
+        except CudaRealignError:
+            raise
         except Exception as error:  # noqa: BLE001
             results.append({
                 "marker": point.name,

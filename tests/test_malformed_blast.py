@@ -16,6 +16,7 @@ from primerblast_oss.specificity import (  # noqa: E402
     SEARCH_COMPLETE,
     SEARCH_POSSIBLY_TRUNCATED,
     SpecParams,
+    _priming_sites_from_output,
     _search_metadata,
     _specificity_verdict,
     priming_sites_with_stats,
@@ -102,6 +103,26 @@ def test_clean_duplicate_rows_are_complete_but_count_one_site():
     assert stats.malformed_row_reason is None
     assert stats.completeness == SEARCH_COMPLETE
     assert stats.priming_sites == 1
+
+
+def test_invalid_strands_and_coordinates_never_nominate_sites():
+    class UnusedReference:
+        def fetch(self, *args):
+            raise AssertionError("an invalid HSP must not reach the reference")
+
+    ref = UnusedReference()
+    for field, value in ((12, "unknown"), (12, "minus"), (8, "520"),
+                         (8, "0"), (9, "-1"), (6, "0"), (6, "21"),
+                         (7, "0"), (7, "21"), (15, "0")):
+        fields = _valid_line().split("\t")
+        fields[field] = value
+        for sp, genome in [(SpecParams(), None), (SpecParams(), ref),
+                           (SpecParams().with_cuda_realign(), ref)]:
+            sites, stats = _priming_sites_from_output(
+                fields[13], "F", "\t".join(fields), sp, genome)
+            assert not sites and stats.raw_blast_hits == stats.malformed_rows == 1
+            assert stats.unique_subjects == stats.realignment_failures == 0
+            assert stats.completeness == SEARCH_POSSIBLY_TRUNCATED
 
 
 def test_mixed_clean_and_malformed_rows_are_not_complete():
