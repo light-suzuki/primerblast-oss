@@ -9,7 +9,7 @@ Runs fully offline against local BLAST+ databases (including unpublished
 genomes), and can screen against several databases at once.
 """
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 from .api import (
     API_VERSION,
@@ -24,6 +24,7 @@ from .api import (
 from .errors import (
     BlastError,
     CancelledError,
+    CudaRealignError,
     InvalidDatabaseError,
     MalformedInputError,
     Primer3Error,
@@ -59,6 +60,7 @@ __all__ = [
     "InvalidDatabaseError",
     "Primer3Error",
     "BlastError",
+    "CudaRealignError",
     "MalformedInputError",
     "SearchIncompleteError",
     "CancelledError",

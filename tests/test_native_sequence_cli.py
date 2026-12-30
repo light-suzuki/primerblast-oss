@@ -85,6 +85,32 @@ def test_check_cli_preserves_profiles_thermo_associations_and_literal_input(monk
     assert "reverse_complement_candidate" in records[0][0]
 
 
+@pytest.mark.parametrize("names", ["F", "R", "FR"])
+def test_check_normalizes_written_order_before_testing_alternatives(monkeypatch, capsys, names):
+    calls = install_fake_pcr(monkeypatch)
+    original = {"F": FWD, "R": REV}
+    written = {name: original[name][::-1] for name in names}
+    flags = [flag for name in names for flag in ("--written-3to5", name)]
+    assert cli.main(["check", "--forward", written.get("F", FWD), "--reverse", written.get("R", REV),
+                     "--db", "fixture", "--input-orientation", "auto", "--no-thermo",
+                     "--format", "json"] + flags) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["primers"] == original and data["written_3to5"] == written
+    assert [p for p, _, _ in calls] == [
+        {"F": left, "R": right} for left in (FWD, revcomp(FWD)) for right in (REV, revcomp(REV))]
+    assert data["results"][0]["products"][0]["input_evidence"]["sequence_status"] == "as_supplied"
+    assert all(not r["products"] for r in data["results"][1:])
+
+
+@pytest.mark.parametrize("names", [["unknown"], ["q", "q"]])
+def test_check_rejects_unknown_and_repeated_order_names_before_search(monkeypatch, names):
+    calls = install_fake_pcr(monkeypatch)
+    flags = [flag for name in names for flag in ("--written-3to5", name)]
+    with pytest.raises(SystemExit):
+        cli.main(["check", "--primer", "q=" + FWD, "--db", "fixture"] + flags)
+    assert not calls
+
+
 def test_check_gene_only_does_not_extract_sequence(monkeypatch, tmp_path, capsys):
     install_fake_pcr(monkeypatch)
     monkeypatch.setattr(cli, "_thermo_setup", lambda _: ({}, False, True))

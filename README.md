@@ -393,6 +393,22 @@ primerblast-oss check --primers-fasta pair.fa --db mydb \
   --products-fasta products.fa --format json --out check.json
 ```
 
+For an oligo written from 3′ to 5′, pass `--written-3to5 R` for
+`--reverse`, `--written-3to5 F` for `--forward`, or the name supplied to
+`--primer` or in FASTA. Repeat once per affected primer. This reverses
+the text without complementing bases. The search and any additional
+reverse-complement hypotheses then use normalized 5′ to 3′ sequences.
+JSON records the supplied 3′ to 5′ strings under `written_3to5`.
+Sites on the same reference strand remain visible as sites. A predicted
+product needs facing extension directions.
+
+[Optional CUDA realignment](docs/CUDA_REALIGN.md) keeps BLAST+ as the
+candidate search. Add `--cuda-realign` with an indexed FASTA for each DB
+to align the full primers using the local GPUBLAST `primer-fit` command.
+For large pools, `--cuda-realign --blast-processes 4 --num-threads 12`
+lets up to four BLAST+ processes share twelve BLAST threads and stream
+candidates to one CUDA process. The default uses one BLAST+ process.
+
 The product FASTA is reference plus-strand sequence, with separate IDs for DBs,
 result groups and products. It does not substitute mismatched oligo bases or
 5' tails; incomplete extraction is reported on stderr and in JSON. Extraction

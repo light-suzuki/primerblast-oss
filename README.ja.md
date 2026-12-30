@@ -238,6 +238,21 @@ primerblast-oss check --primers-fasta pair.fa --db mydb \
   --products-fasta products.fa --format json --out check.json
 ```
 
+3′から5′の順で書かれたプライマーは、`check` で名前を指定します。
+`--forward` の配列なら `--written-3to5 F`、`--reverse` なら `--written-3to5 R` です。
+両方に指定できます。FASTA と `--primer` では各プライマーの名前を使います。
+塩基を相補に変えずに文字の順番だけを逆にし、5′から3′にそろえて検索します。
+逆相補の候補も調べるときは `--input-orientation auto` を併用します。
+JSON の `written_3to5` に元の配列が残ります。
+同じ向きの結合部位も表示します。産物を予測するのは、両端から内向きに伸長する場合です。
+
+各DBに対応する索引付きFASTAを指定し、[`--cuda-realign`](docs/CUDA_REALIGN.md)
+を加えると、BLAST+で見つけた候補にプライマー全長を当て直す処理をGPUで実行します。
+GPUBLASTの`primer-fit`コマンドを使います。GPUでの処理に失敗した場合は検索を停止します。
+多数のプライマーを検索するときは、`--cuda-realign --blast-processes 4 --num-threads 12`
+と指定すると、最大4つのBLAST+プロセスが計12スレッドを分けて使い、検索を続けながら
+候補を順次GPUに送ります。既定のBLAST+プロセス数は1です。
+
 産物FASTAは参照＋鎖配列で、DB・結果グループ・産物ごとの識別子を付けます。オリゴのミスマッチや
 5′テールは反映せず、取得できない産物があれば標準エラーとJSONに示します。抽出はFASTA保存を
 指定したときだけ行います。GFF3だけの指定で配列抽出は行いません。

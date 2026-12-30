@@ -13,10 +13,11 @@ from contextlib import nullcontext
 from functools import lru_cache
 from itertools import islice
 from . import progress
-from dataclasses import dataclass
-from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from dataclasses import dataclass, fields, replace
+from typing import Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
-from .errors import BlastError, CancelledError, ToolMissingError
+from .errors import BlastError, CancelledError, CudaInputError, ToolMissingError
+from .tools import _blast_db_arg
 
 _OUTFMT = (
     "6 qseqid sseqid pident length mismatch gapopen qstart qend sstart send "
@@ -61,6 +62,35 @@ class SpecParams:
     gapopen: int = 5
     gapextend: int = 2
     num_threads: int = 4
+
+    def with_cuda_realign(self, gpublast_bin: str = "gpublast", device: int = 0,
+                          *, blast_processes: int = 1) -> SpecParams:
+        """Copy these settings and opt in to GPU fitting of BLAST-nominated windows.
+
+        A matching reference genome is required for each database. BLAST+
+        still generates the candidates. GPU errors fail the entire search.
+        To stream candidates from up to eight BLAST+ processes, set
+        blast_processes above one. They share the num_threads budget.
+        """
+        if not isinstance(device, int) or isinstance(device, bool) or device < 0:
+            raise CudaInputError("CUDA device must be a nonnegative integer")
+        if not isinstance(gpublast_bin, str) or not gpublast_bin.strip() or "\0" in gpublast_bin:
+            raise CudaInputError("gpublast_bin must be a nonempty executable name without NUL")
+        if type(blast_processes) is not int or not 1 <= blast_processes <= 8:
+            raise CudaInputError("blast_processes must be an integer in 1..8")
+        if blast_processes > 1 and (type(self.num_threads) is not int or self.num_threads < 1):
+            raise CudaInputError("parallel blastn requires positive num_threads")
+        options = {f.name: getattr(self, f.name) for f in fields(SpecParams)}
+        return _CudaSpecParams(**options, gpublast_bin=gpublast_bin, cuda_device=device,
+                               blast_processes=blast_processes)
+
+
+@dataclass
+class _CudaSpecParams(SpecParams):
+    # Ordinary SpecParams retain their existing serialized fields.
+    gpublast_bin: str = "gpublast"
+    cuda_device: int = 0
+    blast_processes: int = 1
 
 
 SPECIFICITY_PROFILES = {
@@ -181,7 +211,7 @@ def _detect_blastn(explicit: Optional[str]) -> str:
 
 def _blast_command(db: str, sp: SpecParams, blastn: str) -> List[str]:
     return [
-        blastn, "-task", "blastn-short", "-db", db, "-query", "-",
+        blastn, "-task", "blastn-short", "-db", _blast_db_arg(db), "-query", "-",
         "-outfmt", _OUTFMT,
         "-word_size", str(sp.word_size),
         "-evalue", str(sp.evalue),
@@ -344,28 +374,38 @@ def _primer_terminal_target_indices(
     return first, last
 
 
-def _realign_hit_to_site(
-    fields: List[str], primer_id: str, primer: str, sp: SpecParams, genome
-) -> Tuple[Optional[PrimingSite], bool]:
-    """Re-evaluate one BLAST candidate against the full primer sequence.
+class _Window(NamedTuple):
+    subject: str
+    strand: str
+    low: int
+    high: int
+    target: str
+    exact_start: Optional[int]
 
-    Returns (site, resolved). A false resolved value means the associated
-    genome could not provide the candidate sequence, so callers must treat the
-    evidence as incomplete rather than as a rejected off-target.
-    """
-    (_query_id, subject_id, _identity, _length, _mismatch, _gapopen,
-     query_start, query_end, subject_start, subject_end, _evalue, _bits,
-     subject_strand, _query_sequence, _subject_sequence, query_length) = fields
 
-    qstart = int(query_start)
-    qend = int(query_end)
-    qlen = int(query_length)
-    sstart = int(subject_start)
-    send = int(subject_end)
+def _hsp_coordinates(fields: List[str]) -> Tuple[int, int, int, int, int, str]:
+    try:
+        qstart, qend, qlen = int(fields[6]), int(fields[7]), int(fields[15])
+        sstart, send = int(fields[8]), int(fields[9])
+    except ValueError as error:
+        raise ValueError("non-numeric field (%s)" % error) from error
+    if not 1 <= qstart <= qend <= qlen or sstart < 1 or send < 1:
+        raise ValueError("invalid BLAST coordinates")
+    if fields[12] not in ("plus", "minus"):
+        raise ValueError("invalid BLAST subject strand")
+    strand = "+" if fields[12] == "plus" else "-"
+    if (strand == "+" and sstart > send) or (strand == "-" and sstart < send):
+        raise ValueError("subject coordinates disagree with BLAST strand")
+    return qstart, qend, qlen, sstart, send, strand
+
+
+def _realignment_window(fields: List[str], primer: str, genome) -> Optional[_Window]:
+    """Use the BLAST nomination to fetch one window in primer orientation."""
+    subject_id = fields[1]
+    qstart, qend, qlen, sstart, send, strand = _hsp_coordinates(fields)
     if qlen != len(primer):
         qlen = len(primer)
 
-    strand = "+" if subject_strand == "plus" else "-"
     if strand == "+":
         approx_5 = sstart - (qstart - 1)
         approx_3 = send + (qlen - qend)
@@ -386,9 +426,9 @@ def _realign_hit_to_site(
             high = min(int(genome.length(subject_id)), high)
         target = genome.fetch(subject_id, low, high, strand)
     except Exception:
-        return None, False
+        return None
     if not target:
-        return None, False
+        return None
 
     # A fitting alignment can have several equally optimal placements in a
     # tandem repeat. Keep the nominated locus when the actual genome confirms
@@ -396,27 +436,53 @@ def _realign_hit_to_site(
     # in the flanking window. Check the sequence, not BLAST's identity field.
     nominated_start = approx_5 - low if strand == "+" else high - approx_5
     nominated_end = nominated_start + len(primer)
-    if (abs(approx_3 - approx_5) + 1 == len(primer)
-            and 0 <= nominated_start < nominated_end <= len(target)
-            and target[nominated_start:nominated_end].upper() == primer.upper()):
-        aligned_primer = aligned_target = primer.upper()
-        target_start = nominated_start
+    exact = (abs(approx_3 - approx_5) + 1 == len(primer)
+             and 0 <= nominated_start < nominated_end <= len(target)
+             and target[nominated_start:nominated_end].upper() == primer.upper())
+    return _Window(subject_id, strand, low, high, target, nominated_start if exact else None)
+
+
+def _realign_hit_to_site(
+    fields: List[str], primer_id: str, primer: str, sp: SpecParams, genome
+) -> Tuple[Optional[PrimingSite], bool]:
+    """Resolve a single nomination. An unavailable window leaves incomplete evidence."""
+    window = _realignment_window(fields, primer, genome)
+    if window is None:
+        return None, False
+    return _direct_site(window, primer_id, primer, sp), True
+
+
+def _direct_site(window: _Window, primer_id: str, primer: str, sp: SpecParams):
+    if window.exact_start is not None:
+        fit = (primer.upper(), primer.upper(), window.exact_start, window.exact_start + len(primer))
+    elif isinstance(sp, _CudaSpecParams):
+        # Private single-hit callers get the same explicit device policy.
+        from .cuda_realign import CudaFitter
+        with CudaFitter(sp.gpublast_bin, sp.cuda_device) as fitter:
+            fit, = fitter.fit([(primer, window.target)], final=True)
     else:
-        aligned_primer, aligned_target, target_start, _target_end = (
-            _fitting_align_primer(primer, target)
-        )
+        fit = _fitting_align_primer(primer, window.target)
+    return _site_from_fit(window, primer_id, primer, sp, fit)
+
+
+def _site_from_fit(
+    window: _Window, primer_id: str, primer: str, sp: SpecParams,
+    fit: Tuple[str, str, int, int],
+) -> Optional[PrimingSite]:
+    subject_id, strand, low, high, _, _ = window
+    aligned_primer, aligned_target, target_start, _target_end = fit
     first_index, last_index = _primer_terminal_target_indices(
         aligned_primer, aligned_target, target_start)
     if first_index is None or last_index is None:
-        return None, True
+        return None
 
     tp_mismatch, terminal_match = _count_3prime_mismatch(
         aligned_primer, aligned_target, sp.three_prime_window)
     if sp.require_3prime_terminal_match and not terminal_match:
-        return None, True
+        return None
     total_mismatch = _alignment_edit_count(aligned_primer, aligned_target)
     if total_mismatch > sp.max_total_mismatch or tp_mismatch > sp.max_3prime_mismatch:
-        return None, True
+        return None
 
     tp5, _ = _count_3prime_mismatch(aligned_primer, aligned_target, 5)
     tp10, _ = _count_3prime_mismatch(aligned_primer, aligned_target, 10)
@@ -441,16 +507,13 @@ def _realign_hit_to_site(
         alignment_source="full_length_genome",
         aligned_query=aligned_primer,
         aligned_target=aligned_target,
-    ), True
+    )
 
 
 def _hit_to_site(fields: List[str], primer_id: str, sp: SpecParams) -> Optional[PrimingSite]:
-    (_query_id, subject_id, _identity, _length, _mismatch, _gapopen,
-     query_start, query_end, subject_start, subject_end, _evalue, _bits,
-     subject_strand, query_sequence, subject_sequence, query_length) = fields
-    query_end_i = int(query_end)
-    query_length_i = int(query_length)
-    if query_end_i != query_length_i:
+    subject_id, query_sequence, subject_sequence = fields[1], fields[13], fields[14]
+    qstart, qend, qlen, sstart, send, strand = _hsp_coordinates(fields)
+    if qend != qlen:
         return None
 
     tp_mismatch, terminal_match = _count_3prime_mismatch(
@@ -458,26 +521,25 @@ def _hit_to_site(fields: List[str], primer_id: str, sp: SpecParams) -> Optional[
     if sp.require_3prime_terminal_match and not terminal_match:
         return None
 
-    total_mismatch = _alignment_edit_count(query_sequence, subject_sequence) + int(query_start) - 1
+    total_mismatch = _alignment_edit_count(query_sequence, subject_sequence) + qstart - 1
     if total_mismatch > sp.max_total_mismatch or tp_mismatch > sp.max_3prime_mismatch:
         return None
 
-    strand = "+" if subject_strand == "plus" else "-"
     tp5, _ = _count_3prime_mismatch(query_sequence, subject_sequence, 5)
     tp10, _ = _count_3prime_mismatch(query_sequence, subject_sequence, 10)
     return PrimingSite(
         primer=primer_id,
         subject=subject_id,
         strand=strand,
-        end3=int(subject_end),
+        end3=send,
         total_mismatch=total_mismatch,
         tp_mismatch=tp_mismatch,
-        plen=query_length_i,
+        plen=qlen,
         tp5_mismatch=tp5,
         tp10_mismatch=tp10,
         # The genomic span can differ from primer length when the HSP has
         # indels. Only an unaligned 5' prefix needs coordinate extrapolation.
-        mapped_end5=int(subject_start) + (int(query_start) - 1) * (
+        mapped_end5=sstart + (qstart - 1) * (
             -1 if strand == "+" else 1),
         aligned_query=query_sequence.upper(),
         aligned_target=subject_sequence.upper(),
@@ -533,85 +595,149 @@ def _row_snippet(line: str, limit: int = 120) -> str:
     return stripped[:limit] + ("..." if len(stripped) > limit else "")
 
 
+class _Evidence:
+    """Per-primer accounting, including failed and duplicate BLAST rows."""
+
+    def __init__(self, name: str, primer: str):
+        self.name = name
+        self.primer = primer
+        self.raw_hits = 0
+        self.subjects = set()
+        self.malformed_rows = 0
+        self.malformed_reason = None
+        self.failures = 0
+        self.accepted = {}
+
+    def malformed(self, reason: str):
+        self.malformed_rows += 1
+        if self.malformed_reason is None:
+            self.malformed_reason = reason
+
+    def accept(self, index: int, site: Optional[PrimingSite]):
+        if site is not None:
+            identity = _site_identity(site)
+            previous = self.accepted.get(identity)
+            # An exact nomination can finish before an earlier deferred fit.
+            if previous is None or index < previous[0]:
+                self.accepted[identity] = (index, site)
+
+    def result(self, sp: SpecParams, realigned: bool):
+        sites = [site for _, site in sorted(self.accepted.values(), key=lambda pair: pair[0])]
+        near_limit, high_copy, completeness = _classify_hit_list(
+            self.raw_hits, len(sites), len(self.subjects), sp)
+        if (self.malformed_rows or self.failures) and (
+                _SEARCH_SEVERITY.get(completeness, 0)
+                < _SEARCH_SEVERITY[SEARCH_POSSIBLY_TRUNCATED]):
+            completeness = SEARCH_POSSIBLY_TRUNCATED
+        stats = PrimerHitStats(
+            primer=self.name, raw_blast_hits=self.raw_hits, priming_sites=len(sites),
+            unique_subjects=len(self.subjects), near_target_limit=near_limit,
+            high_copy=high_copy, at_target_limit=len(self.subjects) >= max(1, int(sp.max_target_seqs)),
+            completeness=completeness, malformed_rows=self.malformed_rows,
+            malformed_row_reason=self.malformed_reason, realignment_attempted=realigned,
+            realigned_sites=len(sites) if realigned else 0, realignment_failures=self.failures)
+        return sites, stats
+
+
+def _check_realign_inputs(sp: SpecParams, genome, primers):
+    if not isinstance(sp, _CudaSpecParams):
+        return
+    if genome is None:
+        raise CudaInputError(
+            "CUDA realignment needs the matching genome for every BLAST database "
+            "(use --db-genome DB=FASTA)")
+    from .cuda_realign import validate_primer
+    for primer in primers:
+        validate_primer(primer)
+
+
+def _parse_rows(primers, rows_by_name, sp: SpecParams, genome, *, blocks=None):
+    """Consume one BLAST batch. The GPU receives only non-exact reference windows."""
+    _check_realign_inputs(sp, genome, primers.values())
+    cuda = isinstance(sp, _CudaSpecParams)
+    reads = nullcontext()
+    if cuda:
+        from .cuda_realign import BATCH_SIZE, CudaFitter
+        from .genome import Genome
+        # Single-primer and pair callers may not have opened a read session.
+        # Genome supports nesting when in_silico_pcr already holds one.
+        if isinstance(genome, Genome):
+            reads = genome.read_session()
+        session = CudaFitter(sp.gpublast_bin, sp.cuda_device)
+    else:
+        session = nullcontext()
+    evidence = {name: _Evidence(name, primer) for name, primer in primers.items()}
+    pending = []
+
+    def flush(final):
+        fits = fitter.fit([(record.primer, window.target) for record, _, window in pending],
+                          final=final)
+        for (record, index, window), fit in zip(pending, fits):
+            record.accept(index, _site_from_fit(window, record.name, record.primer, sp, fit))
+        pending.clear()
+
+    streamed = blocks is not None
+    if not streamed:
+        blocks = ((name, rows_by_name.pop(name)) for name in primers)
+    with reads, session as fitter:
+        for name, lines in blocks:
+            record = evidence[name]
+            primer = record.primer
+            if not streamed:
+                progress.report('realign', 0, len(lines), primer=name)
+            for index, line in enumerate(lines, record.raw_hits + 1):
+                if not streamed and index % 250 == 0:
+                    progress.report('realign', index - 1, len(lines), primer=name)
+                if not line.strip():
+                    continue
+                record.raw_hits += 1
+                columns = line.split("\t")
+                if len(columns) != 16:
+                    record.malformed("row has %d fields, expected 16: %s" % (
+                        len(columns), _row_snippet(line)))
+                    continue
+                try:
+                    if genome is None:
+                        record.accept(index, _hit_to_site(columns, name, sp))
+                    elif not cuda:
+                        site, resolved = _realign_hit_to_site(columns, name, primer, sp, genome)
+                        record.failures += int(not resolved)
+                        record.accept(index, site)
+                    else:
+                        window = _realignment_window(columns, primer, genome)
+                        if window is None:
+                            record.failures += 1
+                        elif window.exact_start is None:
+                            pending.append((record, index, window))
+                        else:
+                            record.accept(index, _direct_site(window, name, primer, sp))
+                except ValueError as error:
+                    record.malformed("%s: %s" % (error, _row_snippet(line)))
+                    continue
+                record.subjects.add(columns[1])
+                if cuda and len(pending) == BATCH_SIZE:
+                    flush(False)
+            if streamed:
+                progress.report('realign', record.raw_hits, primer=name)
+            else:
+                progress.report('realign', len(lines), len(lines), primer=name)
+        if cuda:
+            flush(True)
+    return {name: record.result(sp, genome is not None) for name, record in evidence.items()}
+
+
 def _priming_sites_from_output(
     primer: str, primer_id: str, output: str, sp: SpecParams, genome=None,
 ) -> Tuple[List[PrimingSite], PrimerHitStats]:
     """Parse one primer's BLAST rows into priming sites and completeness stats."""
-    sites: List[PrimingSite] = []
-    raw_hits = 0
-    subjects = set()
-    malformed_rows = 0
-    malformed_reason: Optional[str] = None
-    realigned_sites = 0
-    realignment_failures = 0
-    seen_sites = set()
-    lines = output.splitlines()
-    progress.report('realign', 0, len(lines), primer=primer_id)
-    for row_index, line in enumerate(lines, 1):
-        if row_index % 250 == 0:
-            progress.report('realign', row_index - 1, len(lines), primer=primer_id)
-        if not line.strip():
-            continue
-        raw_hits += 1
-        fields = line.split("\t")
-        if len(fields) != 16:
-            malformed_rows += 1
-            if malformed_reason is None:
-                malformed_reason = "row has %d fields, expected 16: %s" % (
-                    len(fields), _row_snippet(line))
-            continue
-        try:
-            if genome is not None:
-                site, resolved = _realign_hit_to_site(
-                    fields, primer_id, primer, sp, genome)
-                if not resolved:
-                    realignment_failures += 1
-            else:
-                site = _hit_to_site(fields, primer_id, sp)
-        except ValueError as error:
-            malformed_rows += 1
-            if malformed_reason is None:
-                malformed_reason = "non-numeric field (%s): %s" % (
-                    error, _row_snippet(line))
-            continue
-        subjects.add(fields[1])
-        if site is not None:
-            identity = _site_identity(site)
-            if identity not in seen_sites:
-                seen_sites.add(identity)
-                sites.append(site)
-                if genome is not None:
-                    realigned_sites += 1
-
-    progress.report('realign', len(lines), len(lines), primer=primer_id)
-    near_limit, high_copy, completeness = _classify_hit_list(
-        raw_hits, len(sites), len(subjects), sp)
-    if (malformed_rows or realignment_failures) and (
-            _SEARCH_SEVERITY.get(completeness, 0)
-            < _SEARCH_SEVERITY[SEARCH_POSSIBLY_TRUNCATED]):
-        completeness = SEARCH_POSSIBLY_TRUNCATED
-    stats = PrimerHitStats(
-        primer=primer_id,
-        raw_blast_hits=raw_hits,
-        priming_sites=len(sites),
-        unique_subjects=len(subjects),
-        near_target_limit=near_limit,
-        high_copy=high_copy,
-        at_target_limit=len(subjects) >= max(1, int(sp.max_target_seqs)),
-        completeness=completeness,
-        malformed_rows=malformed_rows,
-        malformed_row_reason=malformed_reason,
-        realignment_attempted=genome is not None,
-        realigned_sites=realigned_sites,
-        realignment_failures=realignment_failures,
-    )
-    return sites, stats
+    return _parse_rows({primer_id: primer}, {primer_id: output.splitlines()}, sp, genome)[primer_id]
 
 
 def priming_sites_with_stats(
     primer: str, primer_id: str, db: str, sp: SpecParams, blastn: str,
     genome=None,
 ) -> Tuple[List[PrimingSite], PrimerHitStats]:
+    _check_realign_inputs(sp, genome, (primer,))
     output = _run_blast(primer, db, sp, blastn)
     return _priming_sites_from_output(primer, primer_id, output, sp, genome)
 
@@ -638,8 +764,9 @@ def screen_primers_with_stats(
     """Screen in input order, by default in one BLAST invocation per DB.
 
     Set batch_size to cap the primers per invocation. Raw output is retained
-    for one batch at a time. This does not cap one primer's hits or the
-    returned sites. Cancellation is cooperative between BLAST calls.
+    for one batch at a time unless parallel CUDA fitting is requested.
+    That path streams blocks and also checks cancellation between blocks.
+    This does not cap one primer's hits or the returned sites.
     """
     if batch_size is not None and (
             isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1):
@@ -647,10 +774,11 @@ def screen_primers_with_stats(
     if not primers:
         return [], {}
 
+    _check_realign_inputs(sp, genome, primers.values())
     if cancel_check is not None and cancel_check():
         raise CancelledError("primer screening cancelled by caller")
     if batch_size is None or batch_size >= len(primers):
-        return _screen_batch(primers, db, sp, blastn, genome)
+        return _screen_batch(primers, db, sp, blastn, genome, cancel_check=cancel_check)
     remaining = iter(primers.items())
     sites: List[PrimingSite] = []
     stats: Dict[str, PrimerHitStats] = {}
@@ -658,7 +786,7 @@ def screen_primers_with_stats(
         if start and cancel_check is not None and cancel_check():
             raise CancelledError("primer screening cancelled by caller")
         pool = dict(islice(remaining, batch_size))
-        found, evidence = _screen_batch(pool, db, sp, blastn, genome, start)
+        found, evidence = _screen_batch(pool, db, sp, blastn, genome, start, cancel_check)
         sites.extend(found)
         stats.update(evidence)
         del found, evidence
@@ -667,9 +795,15 @@ def screen_primers_with_stats(
 
 def _screen_batch(
     primers: Dict[str, str], db: str, sp: SpecParams, blastn: str, genome=None,
-    start_index: int = 0,
+    start_index: int = 0, cancel_check=None,
 ) -> Tuple[List[PrimingSite], Dict[str, PrimerHitStats]]:
     progress.report('blast', database=db, primer=None)
+    if isinstance(sp, _CudaSpecParams) and sp.blast_processes > 1:
+        from .parallel_blast import blast_blocks
+        with blast_blocks(primers, db, sp, blastn, start_index, cancel_check) as blocks:
+            result = _parse_rows(primers, None, sp, genome, blocks=blocks)
+        return ([site for name in primers for site in result[name][0]],
+                {name: result[name][1] for name in primers})
     output, id_to_name = _run_blast_batch(primers, db, sp, blastn, start_index)
     rows_by_name: Dict[str, List[str]] = {name: [] for name in primers}
     for line in output.splitlines():
@@ -682,6 +816,11 @@ def _screen_batch(
                 "BLAST returned an unknown query id %r in batched output" % query_id)
         rows_by_name[name].append(line)
     del output
+
+    if isinstance(sp, _CudaSpecParams):
+        result = _parse_rows(primers, rows_by_name, sp, genome)
+        return ([site for name in primers for site in result[name][0]],
+                {name: result[name][1] for name in primers})
 
     sites: List[PrimingSite] = []
     stats: Dict[str, PrimerHitStats] = {}
@@ -897,6 +1036,43 @@ def _specificity_verdict(observed_specific: bool, completeness: str):
     return True
 
 
+def _screen_orientations(hypotheses, db, sp, blastn_bin, genome):
+    """Share only BLAST and full-length fitting across independent oligo inputs."""
+    keys = dict.fromkeys(key for pool in hypotheses for key in pool.items())
+    queries = {"PBO%08d" % i: seq for i, (_, seq) in enumerate(keys)}
+    sites, stats = screen_primers_with_stats(
+        queries, db, sp, _detect_blastn(blastn_bin), genome)
+    grouped = {qid: [] for qid in queries}
+    for site in sites:
+        grouped[site.primer].append(site)
+
+    # Error snippets include BLAST's internal query ID. Keep the same ID as
+    # an independent search, even for the reverse-complement alternatives.
+    local_ids = {name: "PBO%08d" % i for i, name in enumerate(hypotheses[0])}
+    result = {}
+    for (name, seq), qid in zip(keys, queries):
+        evidence = stats[qid]
+        reason = evidence.malformed_row_reason
+        if reason:
+            reason = reason.replace(": " + qid, ": " + local_ids[name], 1)
+        result[name, seq] = grouped[qid], replace(
+            evidence, primer=name, malformed_row_reason=reason)
+    return result
+
+
+def _orientation_pcr(primers, db, sp, screened, genome, thermo_params, thermo_gate):
+    sites, hit_stats = [], {}
+    for name, seq in primers.items():
+        candidates, hit_stats[name] = screened[name, seq]
+        # Thermodynamic annotation mutates the sites, so never share these
+        # objects between hypotheses. Keep original primer and hit order.
+        sites.extend(replace(site, primer=name) for site in candidates)
+    session = genome.read_session() if hasattr(genome, 'read_session') else nullcontext()
+    with session:
+        annotated = annotate_thermo(sites, primers, genome, thermo_params, thermo_gate)
+    return _pcr_result(primers, db, sp, sites, hit_stats, annotated)
+
+
 def in_silico_pcr(
     primers: Dict[str, str],
     db: str,
@@ -916,11 +1092,16 @@ def in_silico_pcr(
     with session:
         batch_options = {} if batch_size is None else {
             "batch_size": batch_size, "cancel_check": cancel_check}
+        if isinstance(sp, _CudaSpecParams) and sp.blast_processes > 1:
+            batch_options["cancel_check"] = cancel_check
         sites, hit_stats = screen_primers_with_stats(
             primers, db, sp, blastn, genome, **batch_options)
-        candidate_sites = sites
-        sites, viable_sites, thermo_site_stats = annotate_thermo(
-            sites, primers, genome, thermo_params, thermo_gate)
+        annotated = annotate_thermo(sites, primers, genome, thermo_params, thermo_gate)
+    return _pcr_result(primers, db, sp, sites, hit_stats, annotated)
+
+
+def _pcr_result(primers, db, sp, candidate_sites, hit_stats, annotated):
+    sites, viable_sites, thermo_site_stats = annotated
     progress.report('enumerate', primer=None)
     amplicons = enumerate_amplicons(sites, sp)
 
@@ -983,8 +1164,11 @@ def pair_specificity(
         name: max(0, int(value))
         for name, value in (allowed_primer_mismatches or {}).items()
     }
+    stream_options = {}
+    if isinstance(sp, _CudaSpecParams) and sp.blast_processes > 1:
+        stream_options["cancel_check"] = cancel_check
     sites, hit_stats = screen_primers_with_stats(
-        primers, db, sp, blastn, genome)
+        primers, db, sp, blastn, genome, **stream_options)
     sites, viable_sites, thermo_site_stats = annotate_thermo(
         sites, primers, genome, thermo_params, thermo_gate)
     amplicons = enumerate_amplicons(sites, sp)

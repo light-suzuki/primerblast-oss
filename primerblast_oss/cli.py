@@ -47,7 +47,7 @@ def _spec_from_args(arguments) -> SpecParams:
     max_target_seqs = arguments.max_target_seqs
     if arguments.exhaustive and max_target_seqs is None:
         max_target_seqs = 50000
-    return spec_params_for_profile(
+    params = spec_params_for_profile(
         arguments.specificity_profile,
         max_total_mismatch=arguments.max_total_mismatch,
         max_3prime_mismatch=arguments.max_3prime_mismatch,
@@ -67,6 +67,19 @@ def _spec_from_args(arguments) -> SpecParams:
         high_copy_hit_threshold=arguments.high_copy_hit_threshold,
         high_copy_site_threshold=arguments.high_copy_site_threshold,
     )
+    executable = getattr(arguments, "gpublast_bin", None)
+    device = getattr(arguments, "cuda_device", None)
+    processes = getattr(arguments, "blast_processes", None)
+    if getattr(arguments, "cuda_realign", False):
+        return params.with_cuda_realign(
+            gpublast_bin="gpublast" if executable is None else executable,
+            device=0 if device is None else device,
+            blast_processes=1 if processes is None else processes)
+    if processes is not None:
+        raise ValueError("--blast-processes requires --cuda-realign")
+    if executable is not None or device is not None:
+        raise ValueError("--gpublast-bin and --cuda-device require --cuda-realign")
+    return params
 
 
 def _add_spec_args(parser: argparse.ArgumentParser) -> None:
@@ -109,6 +122,16 @@ def _add_spec_args(parser: argparse.ArgumentParser) -> None:
         "--require-3prime-terminal", action="store_true",
         help="require the 3'-terminal base to match, overriding the profile")
     specificity.add_argument("--blastn-bin")
+
+    cuda = parser.add_argument_group("CUDA full-length realignment (optional)")
+    cuda.add_argument(
+        "--cuda-realign", action="store_true",
+        help="fit BLAST+ candidates with gpublast primer-fit, using the matching "
+             "indexed FASTA for every DB. GPU errors stop the search")
+    cuda.add_argument("--gpublast-bin", metavar="PATH", help="GPUBLAST executable (default: gpublast)")
+    cuda.add_argument("--cuda-device", type=int, metavar="N", help="CUDA device ordinal (default: 0)")
+    cuda.add_argument("--blast-processes", type=int, metavar="N",
+                      help="experimental parallel blastn processes sharing --num-threads (1..8)")
 
     thermo = parser.add_argument_group(
         "thermodynamics (optional, needs primer3-py)")
@@ -191,6 +214,11 @@ def _thermo_setup(arguments, design_genome=None):
         from .genome import Genome
         for database, fasta in fasta_by_db.items():
             genomes_by_db[database] = Genome(fasta)
+
+    if getattr(arguments, "cuda_realign", False) and any(
+            database not in genomes_by_db for database in databases):
+        raise ValueError("--cuda-realign requires a matching indexed FASTA for every "
+                         "database. Use --db-genome DB=FASTA.")
 
     if getattr(arguments, "no_thermo", False):
         return genomes_by_db, False, True
@@ -354,10 +382,17 @@ def _collect_primers(arguments) -> Dict[str, str]:
 
 def _cmd_check(arguments) -> int:
     from .primer_evidence import oligo_hypotheses, check_evidence_report
+    from .specificity import _orientation_pcr, _screen_orientations
     from .sequence_tools import product_sequence, product_annotations
     from .cli_sequence_tools import check_tsv, check_text, export_check_fasta, distinct_outputs
     distinct_outputs(arguments.out, arguments.products_fasta)
     primers = _collect_primers(arguments)
+    written = {}
+    for name in arguments.written_3to5:
+        if name not in primers or name in written:
+            raise ValueError("--written-3to5 needs a unique input primer name: " + name)
+        written[name] = primers[name]
+        primers[name] = primers[name][::-1]
     hypotheses = oligo_hypotheses(primers, arguments.input_orientation)
     specificity = _spec_from_args(arguments)
     annotations = _parse_db_genome_specs(arguments.db_gff3, arguments.db, "--db-gff3", "GFF3")
@@ -365,15 +400,24 @@ def _cmd_check(arguments) -> int:
         annotations.setdefault(arguments.db[0], arguments.gff3)
     genomes_by_db, thermo_params, thermo_gate = _thermo_setup(arguments)
     results, raw_groups = [], []
+    share_search = arguments.cuda_realign and len(hypotheses) > 1
+    screened = {}
     for oligos in hypotheses:
         raw = []
         changed = [name for name in primers if primers[name] != oligos[name]]
         for database in arguments.db:
             genome, association = resolve_genome_for_database(
                 database, arguments.db, genomes_by_db=genomes_by_db)
-            result = in_silico_pcr(
-                oligos, database, sp=specificity, blastn_bin=arguments.blastn_bin,
-                genome=genome, thermo_params=thermo_params, thermo_gate=thermo_gate)
+            if share_search:
+                if database not in screened:
+                    screened[database] = _screen_orientations(
+                        hypotheses, database, specificity, arguments.blastn_bin, genome)
+                result = _orientation_pcr(
+                    oligos, database, specificity, screened[database], genome, thermo_params, thermo_gate)
+            else:
+                result = in_silico_pcr(
+                    oligos, database, sp=specificity, blastn_bin=arguments.blastn_bin,
+                    genome=genome, thermo_params=thermo_params, thermo_gate=thermo_gate)
             result.update(thermo_metadata(
                     genome, thermo_params, thermo_gate, association,
                     result.get("thermo_site_stats")))
@@ -390,6 +434,11 @@ def _cmd_check(arguments) -> int:
         results.extend(reports)
         raw_groups.append((raw, oligos, changed))
     data = check_evidence_report(results, primers, arguments.input_orientation)
+    if written:
+        data["written_3to5"] = written
+        if arguments.format != "json":
+            print("Normalized 3' to 5' input to 5' to 3' for: " + ", ".join(written),
+                  file=sys.stderr)
     if arguments.products_fasta:
         export_check_fasta(data, arguments.products_fasta)
     if arguments.format == "json":
@@ -1046,6 +1095,9 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument("--reverse")
     check.add_argument("--primer", action="append", help="NAME=SEQ or SEQ")
     check.add_argument("--primers-fasta", help="FASTA primer pool; - reads stdin")
+    check.add_argument("--written-3to5", metavar="NAME", action="append", default=[],
+                       help="primer written 3' to 5'. Reverse letters without complementing before "
+                            "testing hypotheses. Use F for --forward, R for --reverse. Repeat per name.")
     orientation = check.add_mutually_exclusive_group()
     orientation.add_argument("--input-orientation", choices=("as_supplied", "auto"), default="as_supplied",
                              help="as_supplied: OFF (default); auto: also test changed reverse-complement oligos (up to two primers). Both modes search both strands and all primer combinations")

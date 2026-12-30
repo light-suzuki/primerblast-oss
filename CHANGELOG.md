@@ -6,6 +6,43 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-30
+
+### Added
+- Optional [CUDA realignment](docs/CUDA_REALIGN.md) via `--cuda-realign` or
+  `SpecParams.with_cuda_realign()`. BLAST+ still finds candidates. GPUBLAST
+  `primer-fit` aligns full primers to windows from a matching indexed FASTA.
+  Exact matches retain their nominated coordinates. The Python fitter remains
+  the default. CUDA failures stop the search, including marker batches.
+- `--blast-processes` can overlap up to eight BLAST+ searches with CUDA
+  realignment. They share the `--num-threads` budget and preserve query order.
+  The default is one BLAST+ process per batch.
+- In `check --cuda-realign --input-orientation auto`, each distinct
+  primer name and oligo sequence is screened once per database. Each
+  input hypothesis keeps its own thermodynamic tests and product calls.
+- `check --written-3to5 NAME` accepts a primer written from 3′ to 5′.
+  The letters are reversed before searching and before generating any
+  reverse-complement alternatives.
+- The `batch_size` keyword limits the number of primers in each BLAST+ batch
+  for `screen_primers_with_stats` and `in_silico_pcr`. See the
+  [batch regression](docs/BATCH_PANEL.md) for comparisons with individual runs.
+
+### Fixed
+- Local BLAST searches and sequence exports accept paths containing spaces.
+  Database builds keep the final basename because BLAST format 5 stores it
+  in the index. Spaces in a parent folder work with format 5. For a basename
+  containing spaces, `makeblastdb` rejects the output name, so the builder
+  uses format 4 with a temporary name and renames the finished files.
+  Use a fresh prefix to avoid mixing index files. Existing databases are not
+  converted. To search format 4 and 5 databases together, repeat `--db` for
+  each reference. BLAST+ rejects a single list containing both formats.
+- Malformed BLAST strands and inconsistent coordinates mark the search
+  incomplete. CUDA screening validates primer lengths and characters before
+  starting BLAST+, including queries with no hits.
+- Text and HTML assay reports separate specificity across all references from
+  the result for the design reference. Each reference now shows its own search
+  completeness and off-target count, even when database names coincide.
+
 ### Security
 - The web GUI refuses requests that another site sends through the browser. It
   checks `Host` (DNS rebinding), `Origin` and `Sec-Fetch-Site`, and accepts POST

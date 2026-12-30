@@ -5,6 +5,7 @@ JSON-safe versioned results, structured errors, cancellation, and the
 compatibility aliases SnapyGene relies on.
 """
 import json
+from pathlib import Path
 
 import primerblast_oss
 from primerblast_oss import api
@@ -40,6 +41,15 @@ def test_version_and_capabilities_contract():
     }
     assert caps["capabilities"]["design"] is True
     assert caps["capabilities"]["qpcr_probe_design"] is False
+
+
+def test_package_and_citation_versions_match_public_api():
+    root = Path(__file__).resolve().parents[1]
+    version = primerblast_oss.__version__
+    project = (root / "pyproject.toml").read_text(encoding="utf-8")
+    citation = (root / "CITATION.cff").read_text(encoding="utf-8")
+    assert f'version = "{version}"' in project.splitlines()
+    assert f"version: {version}" in citation.splitlines()
 
 
 def test_discover_tools_shape():
